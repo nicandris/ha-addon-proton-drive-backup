@@ -116,10 +116,11 @@ Click **Open Web UI** (the ingress panel, also available in the sidebar as
   scheduled run, and any last error.
 - Watch the **live status indicator** — while a sync is running the status card
   shows an animated **Syncing…** badge with the current step (for example
-  *"Uploading 2 of 3: &lt;name&gt;"*) and a progress bar that follows the bytes
-  of the current backup — first copying it out of Home Assistant, then
-  uploading it (*"Uploading to Proton Drive — 1.2 GB / 2.7 GB · 44%"*) — so a
-  long multi-minute upload never looks frozen. When idle it shows a plain badge.
+  *"Uploading 2 of 3: &lt;name&gt;"*) and a progress bar for the current
+  backup: a percentage while it is copied out of Home Assistant, then — since
+  the Proton Drive tool reports no upload progress — a moving bar with the size
+  and time so far (*"Uploading to Proton Drive — 2.7 GB · 4 min"*), so a long
+  multi-minute upload never looks frozen. When idle it shows a plain badge.
 - See **statistics** — how many backups are in Home Assistant vs mirrored in
   Proton Drive, split by bucket ("N automatic, M app") with total sizes, host
   disk free, and last-backup / next-sync times.

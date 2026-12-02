@@ -92,25 +92,16 @@ export const TRANSFER_STALL_MS = 30 * 60 * 1000;
 /** Backstop for a transfer that keeps "progressing" forever (e.g. retry spam). */
 export const TRANSFER_CEILING_MS = 72 * 3600 * 1000;
 
-/** The CLI's read/write syscall byte counters, or null where /proc isn't available. */
-async function ioStats(pid) {
+/** The CLI's total read+write syscall bytes, or null where /proc isn't available. */
+async function ioBytes(pid) {
     try {
         const text = await readFile(`/proc/${pid}/io`, 'utf8');
         const field = (name) => Number(text.match(new RegExp(`^${name}: (\\d+)`, 'm'))?.[1] ?? 0);
-        return { rchar: field('rchar'), wchar: field('wchar') };
+        return field('rchar') + field('wchar');
     } catch {
         return null;
     }
 }
-
-/** The CLI's total read+write syscall bytes, or null where /proc isn't available. */
-async function ioBytes(pid) {
-    const io = await ioStats(pid);
-    return io && io.rchar + io.wchar;
-}
-
-/** How often `onIo` samples a running CLI's I/O counters. */
-const IO_SAMPLE_MS = 2000;
 
 /** The user's Proton Drive root section that holds their own files. */
 const MY_FILES = '/my-files';
@@ -158,13 +149,12 @@ function childEnv() {
  * Run the CLI with the given argv. Never rejects on a nonzero exit code.
  *
  * @param {string[]} args - CLI arguments (no binary name).
- * @param {{timeoutMs?:number, stallMs?:number, cwd?:string, onIo?:(io:{rchar:number, wchar:number})=>void, ioSampleMs?:number}} [opts] -
+ * @param {{timeoutMs?:number, stallMs?:number, cwd?:string}} [opts] -
  *   timeoutMs<=0 disables the wall-clock timeout; stallMs>0 also kills the child
- *   after that long without progress (output, or I/O bytes on Linux); onIo is
- *   called every ioSampleMs with the child's /proc I/O counters (Linux only).
+ *   after that long without progress (output, or I/O bytes on Linux).
  * @returns {Promise<{code:number, stdout:string, stderr:string}>}
  */
-export function run(args, { timeoutMs = 120000, stallMs = 0, cwd, onIo, ioSampleMs = IO_SAMPLE_MS } = {}) {
+export function run(args, { timeoutMs = 120000, stallMs = 0, cwd } = {}) {
     return new Promise((resolve, reject) => {
         console.debug(`[protonCli] run: ${BIN} ${args.join(' ')}`);
         const child = spawn(BIN, args, {
@@ -176,8 +166,6 @@ export function run(args, { timeoutMs = 120000, stallMs = 0, cwd, onIo, ioSample
         let stderr = '';
         let timer = null;
         let stallTimer = null;
-        let ioTimer = null;
-        let closed = false;
         let killedByTimeout = false;
         let killedByStall = false;
         let lastProgress = Date.now();
@@ -202,17 +190,9 @@ export function run(args, { timeoutMs = 120000, stallMs = 0, cwd, onIo, ioSample
                 }
             }, Math.max(50, Math.min(60000, Math.floor(stallMs / 4))));
         }
-        if (onIo) {
-            ioTimer = setInterval(async () => {
-                const io = await ioStats(child.pid);
-                if (io && !closed) onIo(io); // no late sample after the child exits
-            }, ioSampleMs);
-        }
         const stopTimers = () => {
-            closed = true;
             if (timer) clearTimeout(timer);
             if (stallTimer) clearInterval(stallTimer);
-            if (ioTimer) clearInterval(ioTimer);
         };
 
         child.stdout.on('data', (d) => { lastProgress = Date.now(); stdout = capped(stdout, d.toString()); });
@@ -514,20 +494,14 @@ export function listStrict(remotePath) {
  * from `-c`, which now fails the upload outright with "Unknown option '-c'" —
  * `-d` is the folder equivalent and is not used here (we only upload files).
  *
- * `onProgress(bytes)` gets an estimate of how much of the file has been sent:
- * the CLI prints no byte progress (only a per-item summary), so this is the
- * bytes it has READ so far (`rchar`), which tracks the encrypted blocks it
- * uploads. Startup reads are a few KB; sampled every 2 s, Linux only.
- *
- * @param {{conflictStrategy?:('create-new-revision'|'rename'|'replace'|'skip'), timeoutMs?:number, stallMs?:number, onProgress?:(bytes:number)=>void}} [opts]
+ * @param {{conflictStrategy?:('create-new-revision'|'rename'|'replace'|'skip'), timeoutMs?:number, stallMs?:number}} [opts]
  */
 export async function uploadFile(localPath, remoteParent, {
-    conflictStrategy = 'replace', timeoutMs = TRANSFER_CEILING_MS, stallMs = TRANSFER_STALL_MS, onProgress,
+    conflictStrategy = 'replace', timeoutMs = TRANSFER_CEILING_MS, stallMs = TRANSFER_STALL_MS,
 } = {}) {
     const res = await run(
         ['filesystem', 'upload', '-f', conflictStrategy, localPath, remoteParent],
-        // ponytail: rchar is an estimate — if the CLI ever reads the file twice (hash pass), the bar hits its cap early.
-        { timeoutMs, stallMs, onIo: onProgress && ((io) => onProgress(io.rchar)) },
+        { timeoutMs, stallMs },
     );
     if (res.code !== 0) {
         throw new Error(`upload "${localPath}" → "${remoteParent}" failed: ${errText(res)}`);
