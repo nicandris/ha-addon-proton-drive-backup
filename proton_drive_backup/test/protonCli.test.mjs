@@ -313,24 +313,33 @@ test('a signal-killed CLI is reported as killed, not as a plain exit 1', async (
     await assert.rejects(() => cli.listStrict('/my-files/x'), /out-of-memory/);
 });
 
-// --- L7: "does not exist" must not be read as an "already exists" success ---
+// --- #54: decided by exit code, never by the (localised) error text ---
+// Tests based on the ones contributed by @Ayuus in #54.
 
-test('ensureFolder treats "already exists" as success but NOT "does not exist"', async () => {
+test('ensureFolder uses an existing folder without creating it (any account language)', async () => {
     clearFake();
+    process.env.FAKE_INFO_CODE = '0'; // the folder is there
+    // A create would fail with the real Dutch "already exists" — it must not be attempted.
     process.env.FAKE_CREATE_CODE = '1';
-    process.env.FAKE_CREATE_MSG = 'a node with that name already exists';
-    process.env.FAKE_INFO_CODE = '0'; // verification passes
+    process.env.FAKE_CREATE_MSG = 'Er bestaat reeds een bestand of map met deze naam';
+    assert.equal(await cli.ensureFolder('/my-files/Home Assistant Backups'), '/my-files/Home Assistant Backups');
+});
+
+test('ensureFolder creates a missing folder', async () => {
+    clearFake();
+    process.env.FAKE_INFO_CODE = '1'; // not there yet
+    process.env.FAKE_CREATE_CODE = '0';
     assert.equal(await cli.ensureFolder('/my-files/Backups'), '/my-files/Backups');
+});
 
+test('ensureFolder fails with the CLI error when a missing folder cannot be created', async () => {
     clearFake();
+    process.env.FAKE_INFO_CODE = '1';
     process.env.FAKE_CREATE_CODE = '1';
+    process.env.FAKE_CREATE_MSG = 'Er bestaat reeds een bestand of map met deze naam';
+    await assert.rejects(() => cli.ensureFolder('/my-files/Backups'), /Er bestaat reeds/);
     process.env.FAKE_CREATE_MSG = 'parent folder does not exist';
     await assert.rejects(() => cli.ensureFolder('/my-files/Backups'), /does not exist/);
-
-    clearFake();
-    process.env.FAKE_CREATE_CODE = '1';
-    process.env.FAKE_CREATE_MSG = 'no such file or directory';
-    await assert.rejects(() => cli.ensureFolder('/my-files/Backups'), /no such file/);
 });
 
 // --- L4: the third-party binary must not receive the add-on's secrets ---
