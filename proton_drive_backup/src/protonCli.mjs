@@ -303,24 +303,12 @@ export function logout() {
 }
 
 /**
- * Does this nonzero result look like an "already exists"/conflict (which
- * create-folder treats as success), rather than a real error?
- *
- * Deliberately narrow: a bare /exist/ match also matched "does not exist" and
- * "no such file", turning a genuine failure into a silent success (fixed 0.4.1).
- */
-function isExistsConflict(res) {
-    const t = `${res.stdout} ${res.stderr}`.toLowerCase();
-    // A negated existence phrase ("does not exist", "no such folder") is never a
-    // conflict — it means the opposite, so it must stay a hard error.
-    if (/\b(?:not|no|never|cannot|can't|couldn't|unable|non-?existent|missing)\b[^.\n]{0,24}exist/.test(t)) return false;
-    if (/\b(?:no such|not found|nonexistent)\b/.test(t)) return false;
-    return /\balready (?:exist|present|there)|\bfile exists\b|\bduplicate\b|\bconflict/.test(t);
-}
-
-/**
  * Ensure a folder path exists under /my-files, creating each missing segment.
- * An "already exists"/conflict on create is treated as success.
+ *
+ * Looks before it creates, and decides by EXIT CODE only: the Proton API words
+ * its errors in the account's language, so matching "already exists" in the
+ * text failed every sync for non-English accounts (#54 — a Dutch account got
+ * "Er bestaat reeds een bestand of map met deze naam").
  *
  * @param {string} remotePath - e.g. `/my-files/Home Assistant Backups`.
  * @returns {Promise<string>} the full remote folder path.
@@ -332,17 +320,14 @@ export async function ensureFolder(remotePath) {
 
     let parent = MY_FILES;
     for (const name of segments) {
-        const res = await run(['filesystem', 'create-folder', parent, name]);
-        if (res.code !== 0 && !isExistsConflict(res)) {
-            throw new Error(`create-folder "${name}" in "${parent}" failed: ${errText(res)}`);
+        const target = `${parent}/${name}`;
+        if ((await run(['filesystem', 'info', target])).code !== 0) {
+            const res = await run(['filesystem', 'create-folder', parent, name]);
+            if (res.code !== 0) {
+                throw new Error(`create-folder "${name}" in "${parent}" failed: ${errText(res)}`);
+            }
         }
-        parent = `${parent}/${name}`;
-    }
-
-    // Verify final existence (the create may have been a no-op "already exists").
-    const info = await run(['filesystem', 'info', parent]);
-    if (info.code !== 0) {
-        throw new Error(`folder "${parent}" not found after ensureFolder: ${errText(info)}`);
+        parent = target;
     }
     return parent;
 }

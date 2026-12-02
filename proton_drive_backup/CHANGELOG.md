@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.3.2
+
+### Fixed
+
+- **Syncing works again for Proton accounts in a language other than English.**
+  From the second sync on, every sync failed with a "create-folder … failed"
+  error in your account's language (for example *"Er bestaat reeds een bestand
+  of map met deze naam"*), because the add-on only recognised the English
+  "already exists". It now checks whether the backup folder exists before
+  creating it, which works in every language. If you switched your Proton
+  account to English as a workaround, you can switch it back. Thanks to
+  [@Ayuus](https://github.com/Ayuus) for the report, the diagnosis and the
+  tests ([#54](https://github.com/nicandris/ha-addon-proton-drive-backup/issues/54)).
+
 ## 0.5.3.1
 
 ### Fixed

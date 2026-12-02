@@ -225,12 +225,12 @@ The CLI signals errors via **exit code (1) + plain-text stderr even with
   `/https:\/\/account\.proton\.me\/\S+/`. Resolves `{ok:true}` on exit 0, else
   `{ok:false, error}` with the sign-in URL redacted. Default timeout 300 s.
 - `logout()` — `auth logout` (drops the persisted session).
-- `ensureFolder(remotePath)` — creates each missing segment under `/my-files`
-  with `filesystem create-folder`, treating an "already exists"/conflict as
-  success, then verifies with `filesystem info`. Returns the full remote path.
-  (`isExistsConflict` is narrow on purpose: a bare `/exist/` match also matched
-  "does **not** exist" / "no such file", turning a real failure into a silent
-  success — fixed 0.4.1.)
+- `ensureFolder(remotePath)` — for each segment under `/my-files`: `filesystem
+  info` it, and `filesystem create-folder` it only when that fails; a failed
+  create throws. Returns the full remote path. **Decided by exit code only,
+  never by error text:** Proton words its errors in the account's language, so
+  the old English "already exists" matching (`isExistsConflict`) failed every
+  sync for non-English accounts (#54, fixed 0.5.3.2).
 - `list(remotePath)` — `filesystem list <path> -j`. Returns
   `[{name, type?, uid?, size?, date?}]` (`date` = `modificationTime` else
   `creationTime`, plain ISO strings). **The CLI's `list -j` schema (the sharp
