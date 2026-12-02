@@ -106,16 +106,17 @@ test('runSync uploads only HA backups missing from Proton', async () => {
     assert.equal(o.getStatus().lastError, null);
 });
 
-test('runSync publishes byte progress while uploading, and clears it after', async () => {
+test('runSync publishes the upload step with elapsed time (no byte guess), and clears it after', async () => {
     let seen;
     const { o } = await load({
         ha: [backup('s1', 'Automatic backup 1', '2026-07-01T00:00:00.000Z', 2)],
-        onUpload: (opts) => { opts.onProgress(1048576); seen = o.getStatus().progress; },
+        onUpload: () => { seen = o.getStatus().progress; },
     });
     await o.runSync();
     assert.equal(seen.phase, 'upload');
-    assert.equal(seen.bytes, 1048576);
-    assert.ok(seen.totalBytes > seen.bytes, `totalBytes from the HA size: ${seen.totalBytes}`);
+    assert.equal(seen.bytes, null, 'the CLI reports no upload bytes, so none are claimed');
+    assert.ok(seen.elapsedMs >= 0 && seen.elapsedMs < 5000, `elapsedMs: ${seen.elapsedMs}`);
+    assert.ok(seen.totalBytes > 0, `totalBytes from the HA size: ${seen.totalBytes}`);
     assert.deepEqual([seen.index, seen.total], [1, 1]);
     assert.equal(o.getStatus().progress, null);
 });

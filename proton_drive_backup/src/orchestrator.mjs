@@ -56,8 +56,9 @@ const state = {
     needsLogin: false, // true when the CLI has no usable session
     errors: [], // recent { at, message } — full history, not just the last
     activity: null, // human-readable current step while syncing (null = idle)
-    // During uploads: { index, total, phase: 'download'|'upload', bytes, totalBytes }
-    // (totalBytes null when HA didn't report a size), else null.
+    // During uploads: { index, total, phase: 'download'|'upload', bytes, totalBytes,
+    // startedAt } — bytes is null in the upload phase (the CLI reports no byte
+    // progress), totalBytes null when HA didn't report a size; else null.
     progress: null,
 };
 
@@ -807,7 +808,8 @@ export function getStatus() {
         errors: state.errors.slice(),
         syncing,
         activity: state.activity,
-        progress: state.progress,
+        // Elapsed computed here, not in the browser, so a skewed client clock can't distort it.
+        progress: state.progress && { ...state.progress, elapsedMs: Date.now() - state.progress.startedAt },
     };
 }
 
@@ -912,10 +914,15 @@ async function syncBackupsToProton() {
     let errors = 0;
     let skipped = 0;
     for (const [i, item] of toUpload.entries()) {
-        // Byte progress of the current step, so a multi-GB transfer visibly moves.
-        const show = (phase, bytes) => setActivity(`Uploading ${i + 1} of ${toUpload.length}: ${item.name}`, {
-            index: i + 1, total: toUpload.length, phase, bytes, totalBytes: item.sizeBytes || null,
-        });
+        // Step + byte progress, so a multi-GB transfer visibly moves.
+        let step = { phase: null, startedAt: 0 };
+        const show = (phase, bytes) => {
+            if (step.phase !== phase) step = { phase, startedAt: Date.now() };
+            setActivity(`Uploading ${i + 1} of ${toUpload.length}: ${item.name}`, {
+                index: i + 1, total: toUpload.length, phase, bytes, totalBytes: item.sizeBytes || null,
+                startedAt: step.startedAt,
+            });
+        };
         show('download', 0);
         // Stage the local file under its final remote name so the CLI upload
         // (which derives the remote name from the local basename) produces
@@ -941,10 +948,9 @@ async function syncBackupsToProton() {
                 stopWatch();
             }
             console.debug(`[orchestrator] Uploading "${item.remoteName}" to Drive folder "${folder}"...`);
-            show('upload', 0);
-            await cli.uploadFile(tmpPath, folder, {
-                conflictStrategy: 'replace', onProgress: (bytes) => show('upload', bytes),
-            });
+            // The CLI prints no byte progress, so the upload shows elapsed time, not a %.
+            show('upload', null);
+            await cli.uploadFile(tmpPath, folder, { conflictStrategy: 'replace' });
             uploaded++;
             console.debug(`[orchestrator] Upload of "${item.remoteName}" complete`);
         } catch (err) {

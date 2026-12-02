@@ -154,6 +154,11 @@ function setTheme(v) {
 }
 applyTheme(currentTheme());
 
+function fmtElapsed(ms) {
+  var m = Math.floor((ms || 0) / 60000);
+  if (m < 1) return Math.floor((ms || 0) / 1000) + ' s';
+  return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
+}
 function fmtSize(bytes) {
   if (bytes == null) return '';
   var n = Number(bytes);
@@ -171,9 +176,9 @@ async function refresh() {
     var next = s.nextSyncEpoch ? new Date(s.nextSyncEpoch).toLocaleString() : '—';
     var syncing = !!s.syncing;
     var activity = s.activity || (syncing ? 'Syncing…' : 'Idle');
-    // Byte progress of the current step (copying the backup out of HA, then
-    // uploading it). Capped at 99%: sizes are estimates, and 100% while the
-    // step is still running reads as "stuck". No size → indeterminate bar.
+    // Copying the backup out of HA shows real byte progress (capped at 99%:
+    // 100% while the step still runs reads as "stuck"). The upload has no byte
+    // count (the CLI reports none), so it shows an animated bar + elapsed time.
     var p = s.progress;
     var pct = (p && p.totalBytes && p.bytes != null) ? Math.min(99, Math.floor(p.bytes / p.totalBytes * 100)) : null;
     var progressHtml = '';
@@ -184,8 +189,10 @@ async function refresh() {
         '</div>';
       if (p && p.phase) {
         var step = p.phase === 'download' ? 'Copying from Home Assistant' : 'Uploading to Proton Drive';
-        var amount = p.totalBytes ? fmtSize(Math.min(p.bytes || 0, p.totalBytes)) + ' / ' + fmtSize(p.totalBytes) + ' · ' + pct + '%'
-                                  : fmtSize(p.bytes || 0);
+        var amount = p.phase === 'upload'
+          ? (p.totalBytes ? fmtSize(p.totalBytes) + ' · ' : '') + fmtElapsed(p.elapsedMs)
+          : p.totalBytes ? fmtSize(Math.min(p.bytes || 0, p.totalBytes)) + ' / ' + fmtSize(p.totalBytes) + ' · ' + pct + '%'
+                         : fmtSize(p.bytes || 0);
         progressHtml += '<div class="progress-text">' + esc(step) + ' — ' + esc(amount) + '</div>';
       }
     }

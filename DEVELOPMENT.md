@@ -146,7 +146,7 @@ invariant holds independently in each bucket (`planHALocalPrune(haBackups,
 protonSlugs, keepAutomatic, keepApp).toDelete`).
 
 While a sync runs, `orchestrator` publishes a live `activity` string and
-`progress` `{index,total,phase,bytes,totalBytes}` (via `setActivity`) that surface through
+`progress` `{index,total,phase,bytes,totalBytes,startedAt,elapsedMs}` (via `setActivity`) that surface through
 `/api/status` and drive the Web UI's Syncing… badge and progress bar (§8).
 
 **Restore flow** (`orchestrator.restoreToHA(remoteName)`): validate the name
@@ -320,11 +320,13 @@ reports `needsLogin` and the UI drives `auth login`.
   that would dominate the UI on every sync.
 - **Live status.** `setActivity(activity, progress?)` updates `state.activity`
   (a human step like `Uploading 2 of 3: <name>`) and `state.progress`
-  (`{index,total,phase,bytes,totalBytes}` — `phase` is `download` (staging from
-  HA, measured by polling the temp file's size) or `upload` (the CLI prints no
-  byte progress, so `uploadFile`'s `onProgress` reports the CLI's `rchar` from
-  `/proc/<pid>/io`, sampled every 2 s by `run()`'s `onIo`); `totalBytes` is the
-  HA size, `null` if unknown → the UI shows an indeterminate bar); `getStatus()` returns those plus `syncing`, `lastSync`,
+  (`{index,total,phase,bytes,totalBytes,startedAt}` — `phase` is `download`
+  (staging from HA, `bytes` from polling the temp file's size) or `upload`
+  (`bytes: null`: the CLI prints no byte progress, and 0.5.3's estimate from its
+  `/proc/<pid>/io` `rchar` ran far ahead of the real upload, so it was dropped);
+  `totalBytes` is the HA size, `null` if unknown; `getStatus()` adds
+  `elapsedMs` for the current step. No `%` → the UI shows an indeterminate bar,
+  and for `upload` the size + elapsed time); `getStatus()` returns those plus `syncing`, `lastSync`,
   `lastError`, `nextSyncEpoch`, `needsLogin`. `exclusively` clears them (`null`)
   in its `finally`. The UI (§8) renders them.
 - **Pure decision functions** (no I/O, unit-tested in
@@ -455,7 +457,7 @@ loopback) — every other container on the hassio network gets 403
   if a login is in progress, schedule summary, last/next sync, `lastError`, log
   level, the list of our Proton backups, **and the live-sync fields from
   `orchestrator.getStatus()`**: `syncing` (bool), `activity` (current step
-  string), and `progress` (`{index,total,phase,bytes,totalBytes}`).
+  string), and `progress` (`{index,total,phase,bytes,totalBytes,startedAt,elapsedMs}`).
 - `POST /api/connect` — starts `cli.login` in the **background**. The sign-in URL
   surfaces via `/api/status` (`loginUrl`) as soon as the CLI prints it; on
   success the state flips to connected and a post-login `runSync` kicks off.

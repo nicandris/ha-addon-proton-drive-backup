@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.3.1
+
+### Fixed
+
+- **The sync bar no longer sits at 99% while uploading.** 0.5.3 guessed the
+  upload progress, and the guess ran far ahead of the real upload, so the bar
+  reached 99% early and stayed there. The Proton Drive tool reports no upload
+  progress, so the upload step now shows a moving bar with the backup size and
+  how long it has been running (*"Uploading to Proton Drive — 2.7 GB · 4 min"*).
+  Copying the backup out of Home Assistant still shows its real percentage.
+
 ## 0.5.3
 
 ### Changed
