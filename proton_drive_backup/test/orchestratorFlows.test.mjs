@@ -19,7 +19,7 @@ import { join } from 'node:path';
 const FOLDER = '/my-files/Home Assistant Backups';
 
 /** Fresh doubles + a fresh module registry for each test. */
-async function load({ ha = [], remote = [], fail = {}, trashBefore = {} } = {}) {
+async function load({ ha = [], remote = [], fail = {}, trashBefore = {}, onUpload } = {}) {
     const calls = { uploads: [], trashed: [], deleted: [], downloads: [], created: [], restored: [], purged: [], purgeKeep: [], notified: [], dismissed: 0, options: [] };
     const staging = await mkdtemp(join(tmpdir(), 'pdb-flow-'));
 
@@ -55,7 +55,8 @@ async function load({ ha = [], remote = [], fail = {}, trashBefore = {} } = {}) 
         ensureFolder: async () => FOLDER,
         list: async () => remote,
         listStrict: async () => { if (fail.listStrict) throw fail.listStrict; return remote; },
-        uploadFile: async (local, parent) => {
+        uploadFile: async (local, parent, opts) => {
+            onUpload?.(opts);
             calls.uploads.push(local.split('/').pop());
             if (fail.upload) throw fail.upload;
         },
@@ -103,6 +104,20 @@ test('runSync uploads only HA backups missing from Proton', async () => {
     assert.deepEqual(calls.uploads, ['Automatic backup 2 (s2).tar']);
     assert.deepEqual(calls.downloads, ['s2']);
     assert.equal(o.getStatus().lastError, null);
+});
+
+test('runSync publishes byte progress while uploading, and clears it after', async () => {
+    let seen;
+    const { o } = await load({
+        ha: [backup('s1', 'Automatic backup 1', '2026-07-01T00:00:00.000Z', 2)],
+        onUpload: (opts) => { opts.onProgress(1048576); seen = o.getStatus().progress; },
+    });
+    await o.runSync();
+    assert.equal(seen.phase, 'upload');
+    assert.equal(seen.bytes, 1048576);
+    assert.ok(seen.totalBytes > seen.bytes, `totalBytes from the HA size: ${seen.totalBytes}`);
+    assert.deepEqual([seen.index, seen.total], [1, 1]);
+    assert.equal(o.getStatus().progress, null);
 });
 
 test('runSync NEVER creates a backup (mirror model)', async () => {

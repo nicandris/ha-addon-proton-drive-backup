@@ -56,7 +56,9 @@ const state = {
     needsLogin: false, // true when the CLI has no usable session
     errors: [], // recent { at, message } — full history, not just the last
     activity: null, // human-readable current step while syncing (null = idle)
-    progress: null, // { index, total } during multi-item uploads, else null
+    // During uploads: { index, total, phase: 'download'|'upload', bytes, totalBytes }
+    // (totalBytes null when HA didn't report a size), else null.
+    progress: null,
 };
 
 const MAX_ERRORS = 20;
@@ -864,6 +866,15 @@ export async function ensureSession() {
     return connected;
 }
 
+/** Report `path`'s size to `onSize` every 2 s until the returned stop() is called. */
+function watchFileSize(path, onSize) {
+    let stopped = false;
+    const timer = setInterval(() => {
+        stat(path).then((st) => { if (!stopped) onSize(st.size); }, () => {});
+    }, 2000);
+    return () => { stopped = true; clearInterval(timer); };
+}
+
 async function syncBackupsToProton() {
     const folder = await remoteFolder();
     console.debug('[orchestrator] syncBackupsToProton: listing HA and Proton backups...');
@@ -901,7 +912,11 @@ async function syncBackupsToProton() {
     let errors = 0;
     let skipped = 0;
     for (const [i, item] of toUpload.entries()) {
-        setActivity(`Uploading ${i + 1} of ${toUpload.length}: ${item.name}`, { index: i + 1, total: toUpload.length });
+        // Byte progress of the current step, so a multi-GB transfer visibly moves.
+        const show = (phase, bytes) => setActivity(`Uploading ${i + 1} of ${toUpload.length}: ${item.name}`, {
+            index: i + 1, total: toUpload.length, phase, bytes, totalBytes: item.sizeBytes || null,
+        });
+        show('download', 0);
         // Stage the local file under its final remote name so the CLI upload
         // (which derives the remote name from the local basename) produces
         // `<sanitizedName> (<slug>).tar` remotely.
@@ -919,9 +934,17 @@ async function syncBackupsToProton() {
             }
             console.log(`[orchestrator] Uploading HA backup ${item.slug} ("${item.name}") to Proton`);
             console.debug(`[orchestrator] Downloading from Supervisor → ${tmpPath}`);
-            await supervisor.downloadBackup(item.slug, tmpPath);
+            const stopWatch = watchFileSize(tmpPath, (bytes) => show('download', bytes));
+            try {
+                await supervisor.downloadBackup(item.slug, tmpPath);
+            } finally {
+                stopWatch();
+            }
             console.debug(`[orchestrator] Uploading "${item.remoteName}" to Drive folder "${folder}"...`);
-            await cli.uploadFile(tmpPath, folder, { conflictStrategy: 'replace' });
+            show('upload', 0);
+            await cli.uploadFile(tmpPath, folder, {
+                conflictStrategy: 'replace', onProgress: (bytes) => show('upload', bytes),
+            });
             uploaded++;
             console.debug(`[orchestrator] Upload of "${item.remoteName}" complete`);
         } catch (err) {
