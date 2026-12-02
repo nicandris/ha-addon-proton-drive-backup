@@ -86,6 +86,7 @@
   @keyframes spin { to { transform: rotate(360deg); } }
   .progress { height: .5rem; background: var(--secondary-background-color); border-radius: 999px; overflow: hidden; margin: 0 0 .6rem; }
   .progress-bar { height: 100%; background: var(--primary-color); border-radius: 999px; transition: width .3s ease; }
+  .progress-text { font-size: .8rem; opacity: .75; margin: -.3rem 0 .6rem; }
   .progress-indet { width: 40%; animation: indet 1.2s ease-in-out infinite; }
   @keyframes indet { 0% { margin-left: -40%; } 100% { margin-left: 100%; } }
 </style>
@@ -170,13 +171,23 @@ async function refresh() {
     var next = s.nextSyncEpoch ? new Date(s.nextSyncEpoch).toLocaleString() : '—';
     var syncing = !!s.syncing;
     var activity = s.activity || (syncing ? 'Syncing…' : 'Idle');
-    var pct = (s.progress && s.progress.total) ? Math.round(s.progress.index / s.progress.total * 100) : null;
+    // Byte progress of the current step (copying the backup out of HA, then
+    // uploading it). Capped at 99%: sizes are estimates, and 100% while the
+    // step is still running reads as "stuck". No size → indeterminate bar.
+    var p = s.progress;
+    var pct = (p && p.totalBytes && p.bytes != null) ? Math.min(99, Math.floor(p.bytes / p.totalBytes * 100)) : null;
     var progressHtml = '';
     if (syncing) {
       progressHtml = '<div class="progress">' +
         (pct != null ? '<div class="progress-bar" style="width:' + pct + '%"></div>'
                      : '<div class="progress-bar progress-indet"></div>') +
         '</div>';
+      if (p && p.phase) {
+        var step = p.phase === 'download' ? 'Copying from Home Assistant' : 'Uploading to Proton Drive';
+        var amount = p.totalBytes ? fmtSize(Math.min(p.bytes || 0, p.totalBytes)) + ' / ' + fmtSize(p.totalBytes) + ' · ' + pct + '%'
+                                  : fmtSize(p.bytes || 0);
+        progressHtml += '<div class="progress-text">' + esc(step) + ' — ' + esc(amount) + '</div>';
+      }
     }
     document.getElementById('statusCard').innerHTML =
       '<div class="statusline">' +
@@ -365,7 +376,7 @@ document.querySelectorAll('th[data-sort]').forEach(function(th){
 var pollTimer = null;
 function scheduleNextPoll(s) {
   var busy = !!(s && (s.syncing || s.loginInProgress || s.loginUrl));
-  var delay = document.hidden ? 60000 : (s && s.pending ? 1200 : (busy ? 5000 : 20000));
+  var delay = document.hidden ? 60000 : (s && s.pending ? 1200 : (busy ? 2000 : 20000));
   clearTimeout(pollTimer);
   pollTimer = setTimeout(refresh, delay);
 }

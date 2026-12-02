@@ -394,6 +394,18 @@ test('a transfer is killed when it stalls, not while it is making progress', asy
     await cli.downloadPath('/my-files/f/x.tar', '/tmp', { stallMs: 300 });
 });
 
+test('run() samples the child I/O counters via onIo, and stops at exit', async () => {
+    clearFake();
+    process.env.FAKE_SLEEP_MS = '400';
+    const samples = [];
+    await cli.run(['noop'], { onIo: (io) => samples.push(io), ioSampleMs: 50 });
+    assert.ok(samples.length > 0, 'no I/O samples taken');
+    assert.ok(Number.isFinite(samples[0].rchar) && Number.isFinite(samples[0].wchar));
+    const n = samples.length;
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(samples.length, n, 'sampled after the child exited');
+});
+
 test('uploadFile passes the 0.8.0 conflict flag (-f), not the removed -c', async () => {
     clearFake();
     process.env.FAKE_FS_CODE = '0';

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.3
+
+### Changed
+
+- **The sync progress bar now actually moves.** It used to fill per backup, so
+  uploading a single backup showed a full bar that sat still for the whole
+  (often long) transfer and looked like nothing was happening. The bar now
+  tracks the bytes of the current backup, with a line underneath saying what is
+  happening and how far along it is — for example *"Uploading to Proton Drive —
+  1.2 GB / 2.7 GB · 44%"*. Each backup shows two steps: copying it out of Home
+  Assistant, then uploading it. The upload figure is an estimate, so the bar
+  stops at 99% until the step really finishes.
+
 ## 0.5.2.2
 
 ### Changed
