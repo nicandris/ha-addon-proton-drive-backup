@@ -2,7 +2,7 @@
 # was still on 24.18.1 after the 2026-10-21 Node security release (24.22.1).
 # Same Alpine release as the base, so the musl binary matches. The test suite is
 # verified on Node 26 (LTS). Dependabot bumps tag and digest together.
-FROM node:26.13.1-alpine3.24@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS node
+FROM node:26.14.0-alpine3.24@sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f AS node
 
 # Pinned by digest (the multi-arch index for 3.24) so a re-pushed tag can't
 # change what we build on; Dependabot bumps tag and digest together.
