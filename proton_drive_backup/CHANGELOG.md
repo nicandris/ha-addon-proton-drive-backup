@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.3.3
+
+### Changed
+
+- **Node.js 26.14.0** (Proton Drive CLI stays at 0.9.0, still the current stable release).
+
 ## 0.5.3.2
 
 ### Fixed
