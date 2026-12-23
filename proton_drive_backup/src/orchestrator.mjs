@@ -390,12 +390,12 @@ export function isAutomaticBackup(name, prefix) {
 }
 
 /**
- * Sanitise an HA backup name for use in a remote filename: replace `/` and any
+ * Sanitise an HA backup name for use in a remote filename: replace `/`, `\` and any
  * control chars with `_`, collapse whitespace, and trim.
  */
 export function sanitizeName(name) {
     return String(name ?? '')
-        .replace(/[/\x00-\x1f\x7f]/g, '_') // slash + control chars
+        .replace(/[/\\\x00-\x1f\x7f]/g, '_') // slashes + control chars (isValidRemoteName refuses them)
         .replace(/\s+/g, ' ')
         .trim();
 }
@@ -409,7 +409,12 @@ export function remoteNameFor(backup) {
     // to produce a leading-space filename like " (abc123).tar". The slug is the
     // part that matters, but the name must not be empty.
     const name = sanitizeName(backup?.name) || 'Unnamed backup';
-    return `${name} (${backup?.slug}).tar`;
+    // The archive is staged under this name and filesystems stop at 255 BYTES:
+    // a longer one failed with ENAMETOOLONG on every sync.
+    const suffix = ` (${backup?.slug}).tar`;
+    const chars = Array.from(name);
+    while (chars.length && Buffer.byteLength(chars.join('') + suffix) > 255) chars.pop();
+    return `${chars.join('')}${suffix}`;
 }
 
 /**

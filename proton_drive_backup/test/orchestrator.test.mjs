@@ -544,3 +544,13 @@ test('planHALocalPrune reports candidates, deletions and skips consistently', ()
     assert.deepEqual(plan.toDelete, ['auto-mid']); // auto-old isn't mirrored
     assert.equal(plan.skippedNotInProton, 1);
 });
+
+test('remoteNameFor always yields a name the panel accepts and the disk can hold', () => {
+    for (const name of ['a\\b', 'x'.repeat(300), 'Αντίγραφο '.repeat(20), '😀'.repeat(100)]) {
+        const remote = o.remoteNameFor({ name, slug: 'e4bb4388' });
+        assert.ok(o.isValidRemoteName(remote), remote);
+        assert.ok(Buffer.byteLength(remote) <= 255, `${Buffer.byteLength(remote)} bytes`);
+        assert.ok(remote.isWellFormed());
+        assert.equal(o.slugFromRemoteName(remote), 'e4bb4388');
+    }
+});
