@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0.1
+
+### Fixed
+
+- **The panel no longer falls apart when Home Assistant manages the backups.**
+  Hiding the statistics card left big gaps and moved the other cards around.
+- The cards no longer touch the *Proton backups* list, and a longer drive folder
+  name fits in its field.
+
 ## 0.6.0
 
 ### Added
