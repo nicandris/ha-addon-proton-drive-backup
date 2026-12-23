@@ -39,6 +39,8 @@ if (cmd === 'info') {
     fs.copyFileSync(args[0], join(local(args[1]), basename(args[0])));
 } else if (cmd === 'download') {
     for (const p of args.slice(0, -1)) fs.copyFileSync(local(p), join(args.at(-1), basename(p)));
+} else if (cmd === 'trash' && fs.existsSync(join(root, 'refuse-trash'))) {
+    console.log(`❌ ${basename(args[0])}: refused`); // and exit 0, like the real CLI
 } else if (cmd === 'trash') {
     fs.renameSync(local(args[0]), join(root, 'trash', basename(args[0])));
 } else if (cmd === 'delete') {

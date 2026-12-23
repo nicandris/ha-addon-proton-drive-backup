@@ -444,8 +444,11 @@ async function handle(req, res) {
     }
 
     if (method === 'POST' && path === '/api/location/remove') {
+        const wasActive = orchestrator.getLocation()?.active;
         await orchestrator.removeLocation();
         stopWebdavServer();
+        // The mirror is in charge again: catch up now, not an interval later.
+        if (wasActive) orchestrator.scheduleNextSync(1000);
         sendJson(res, 200, { ok: true });
         return;
     }

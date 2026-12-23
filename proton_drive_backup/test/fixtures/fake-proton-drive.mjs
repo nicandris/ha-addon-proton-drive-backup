@@ -68,11 +68,13 @@ if (a[0] === 'filesystem') {
             err(`unexpected delete args: ${got}`);
             process.exit(1);
         }
+        if (env.FAKE_REFUSE) out(env.FAKE_REFUSE);
         process.exit(0);
     }
     if (sub === 'upload' || sub === 'download' || sub === 'trash') {
         const c = code('FAKE_FS_CODE', 0);
         if (c !== 0) err(env.FAKE_FS_MSG ?? `${sub} failed`);
+        if (env.FAKE_REFUSE) out(env.FAKE_REFUSE);
         // A transfer that never finishes (the caller's timeout must kill it).
         const hang = code('FAKE_FS_HANG_MS', 0);
         // Optional progress output while "transferring".

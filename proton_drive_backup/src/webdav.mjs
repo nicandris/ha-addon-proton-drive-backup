@@ -15,6 +15,8 @@
  *    trashing — not emptying the trash — happens before a DELETE is answered.
  *  - A PUT is answered only once Proton has the file. Answering earlier would
  *    let HA report a backup as stored when it is not.
+ *  - HA can give up on a request at any moment. What it then believes must stay
+ *    harmless: no archive nobody lists, no listed backup without its archive.
  *  - CLI calls that change something take the add-on's operation lock.
  */
 
@@ -40,6 +42,9 @@ const MAX_METADATA_BYTES = 4 * 1024 * 1024;
 const TAR = '.tar';
 const META = '.metadata.json';
 
+/** The name both files of one backup share. */
+const stemOf = (name) => name.slice(0, -(name.endsWith(META) ? META : TAR).length);
+
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
 /**
@@ -60,7 +65,10 @@ export function fileNameFor(pathname) {
     // eslint-disable-next-line no-control-regex
     name = name.replace(/[/\\*?[\]{}<>:"|\x00-\x1f\x7f]/g, '_');
     if (!name.endsWith(TAR) && !name.endsWith(META)) return null;
-    if (name === TAR || name === META || Buffer.byteLength(name) > 255) return null;
+    // Filesystems stop at 255 bytes. Judged on the metadata name for both, or a
+    // long archive would be stored and its metadata then refused.
+    const stem = stemOf(name);
+    if (!stem || Buffer.byteLength(stem + META) > 255) return null;
     return name;
 }
 
@@ -218,7 +226,12 @@ async function propfind(req, res, url) {
     if (url.pathname === '/') {
         body.push(responseXml('/'));
         if (req.headers.depth !== '0') {
-            for (const [name, entry] of await files()) body.push(responseXml(`/${encodeURIComponent(name)}`, entry));
+            const all = await files();
+            for (const [name, entry] of all) {
+                // Metadata alone is a half-deleted backup; HA would offer it for restore.
+                if (name.endsWith(META) && !all.has(stemOf(name) + TAR)) continue;
+                body.push(responseXml(`/${encodeURIComponent(name)}`, entry));
+            }
         }
     } else {
         const name = fileNameFor(url.pathname);
@@ -257,6 +270,15 @@ async function get(req, res, name) {
     });
 }
 
+/** Was this backup made by HA's automatic backups (not by hand)? */
+function isAutomatic(metadata) {
+    try {
+        return JSON.parse(metadata).extra_metadata?.with_automatic_settings === true;
+    } catch {
+        return false;
+    }
+}
+
 async function put(req, res, name) {
     const isTar = name.endsWith(TAR);
     const declared = Number(req.headers['content-length']);
@@ -273,26 +295,31 @@ async function put(req, res, name) {
         if (!isTar && size > MAX_METADATA_BYTES) throw httpError(413, 'Metadata too large');
 
         await orchestrator.whenIdle(async () => {
-            if (res.destroyed) throw httpError(499, 'Home Assistant closed the connection before the upload');
+            // Only for archives: without its metadata (30 s, and it may have had to
+            // wait) a stored archive would be invisible to HA and the panel.
+            if (isTar && res.destroyed) throw httpError(499, 'Home Assistant closed the connection before the upload');
             orchestrator.setActivity(`Uploading ${name}`, isTar ? {
                 index: 1, total: 1, phase: 'upload', bytes: null, totalBytes: size, startedAt: Date.now(),
             } : null);
             const folder = await orchestrator.remoteFolder();
             await cli.uploadFile(local, folder, { conflictStrategy: 'replace' });
-            if (res.destroyed) {
+            if (isTar && res.destroyed) {
                 // HA stopped waiting and has recorded a failure. An archive it
                 // doesn't know about would only take up quota, unseen.
-                await cli.trash(`${folder}/${name}`);
+                await (await orchestrator.trashRemote(folder, name))();
                 remember(name, null);
                 throw httpError(499, 'Home Assistant closed the connection during the upload');
             }
             remember(name, { size, date: new Date().toISOString() });
             if (isTar) return;
-            await saveMetadata(name, await readFile(local));
-            // Archive and metadata are both in Proton: the location works, so
-            // from now on HA is in charge and the mirror sync stands down.
-            const tar = name.slice(0, -META.length) + TAR;
-            if (recent.get(tar)?.entry || listing?.files.has(tar)) await orchestrator.activateLocation();
+            const content = await readFile(local);
+            await saveMetadata(name, content);
+            // An automatic backup is in Proton, archive and metadata: from now on
+            // HA is in charge and the mirror sync stands down.
+            const tar = stemOf(name) + TAR;
+            if (isAutomatic(content) && (recent.get(tar)?.entry || listing?.files.has(tar))) {
+                await orchestrator.activateLocation();
+            }
         });
     });
     console.log(`[webdav] Stored "${name}" in Proton Drive`);
@@ -304,12 +331,19 @@ async function del(req, res, name) {
     // Already gone counts as deleted: HA deletes the archive and then its
     // metadata, and gives up on an error. A 404 on the archive would keep a
     // half-deleted backup in its list forever.
-    if (!(await files()).has(name)) {
+    let known = (await files()).has(name);
+    if (!known && !recent.has(name)) { // the listing may be minutes old: look again
+        listing = null;
+        known = (await files()).has(name);
+    }
+    if (!known) {
         res.writeHead(204);
         res.end();
         return;
     }
     await orchestrator.whenIdle(async () => {
+        // HA recorded a failure and still lists the backup: don't delete it behind its back.
+        if (res.destroyed) throw httpError(499, 'Home Assistant closed the connection before the delete');
         const purge = await orchestrator.trashRemote(await orchestrator.remoteFolder(), name);
         remember(name, null);
         await rm(join(metadataDir(), name), { force: true });
@@ -323,7 +357,10 @@ async function del(req, res, name) {
 
 async function handle(req, res) {
     if (!isAuthorized(req.headers.authorization, orchestrator.locationPasswordHash())) {
-        res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Proton Drive Backup"', Connection: 'close' });
+        // Read the body and drop it: closing on a half-sent archive looks like a
+        // network error to HA, which then doesn't ask for the new password.
+        req.resume();
+        res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Proton Drive Backup"' });
         res.end();
         return;
     }
@@ -359,7 +396,8 @@ export function startWebdavServer() {
             console.error(`[webdav] ${req.method} failed: ${err.message}`);
             if (res.headersSent) res.destroy(); // mid-download: must not look complete
             else if (!res.destroyed) {
-                res.writeHead(err.status || 502, { 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' });
+                req.resume(); // as for the 401: let HA see the answer
+                res.writeHead(err.status || 502, { 'Content-Type': 'text/plain; charset=utf-8' });
                 res.end(`${err.message}\n`);
             }
         });
@@ -369,8 +407,6 @@ export function startWebdavServer() {
     server.on('error', (err) => console.error(`[webdav] Cannot serve on port ${WEBDAV_PORT}: ${err.message}`));
     server.listen(parseInt(process.env.WEBDAV_PORT || WEBDAV_PORT, 10), () => {
         console.log('[webdav] Backup location ready');
-        // Warm the listing, so HA's first request doesn't wait for the CLI.
-        files().catch((err) => console.debug(`[webdav] first listing: ${err.message}`));
     });
     return server;
 }

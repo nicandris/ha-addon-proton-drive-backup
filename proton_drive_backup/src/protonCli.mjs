@@ -527,9 +527,19 @@ export async function downloadPath(remotePath, localFolder, {
  */
 export async function trash(remotePath) {
     const res = await run(['filesystem', 'trash', remotePath]);
-    if (res.code !== 0) {
-        throw new Error(`trash "${remotePath}" failed: ${errText(res)}`);
+    const refused = refusedNode(res);
+    if (res.code !== 0 || refused) {
+        throw new Error(`trash "${remotePath}" failed: ${refused || errText(res)}`);
     }
+}
+
+/**
+ * `trash` and `delete` exit 0 even when Proton refused an item; the only sign is
+ * a `❌ name: reason` line. Returns that line, or null. (Uploads and downloads do
+ * exit nonzero.)
+ */
+function refusedNode(res) {
+    return String(res.stdout || '').split('\n').find((line) => line.startsWith('❌')) || null;
 }
 
 /** UIDs of the trashed nodes named `name` (trash is flat; names repeat). */
@@ -557,8 +567,9 @@ export async function deleteFromTrash(name, { keep = [] } = {}) {
         .map((uid) => `/trash/${uid}`);
     if (!uids.length) throw new Error(`delete "${name}" failed: not found in /trash`);
     const res = await run(['filesystem', 'delete', ...uids]);
-    if (res.code !== 0) {
-        throw new Error(`delete "${name}" failed: ${errText(res)}`);
+    const refused = refusedNode(res);
+    if (res.code !== 0 || refused) {
+        throw new Error(`delete "${name}" failed: ${refused || errText(res)}`);
     }
     return uids.length;
 }

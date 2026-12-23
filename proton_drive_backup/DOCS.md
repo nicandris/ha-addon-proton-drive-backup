@@ -62,12 +62,16 @@ installed, running and connected.
 3. Go to **Settings → System → Backups**, open the backup settings and turn the new
    location (`proton@…`) on. Set how many backups to keep there. You can rename it
    under Devices & services.
-4. Make a backup. Once it has arrived, the card says Home Assistant is in charge.
+4. Press **Back up now** there and choose the automatic backup, or wait for the next
+   scheduled one. Once it has arrived, the card says Home Assistant is in charge.
 
 **What changes.** Two parties deciding what belongs in Proton would undo each
 other's work, so this app's own sync, its keep-counts, **Create backup**, **Sync
 now** and **Clean up local backups** stop. That happens only after the first
-backup has really arrived; until then the app keeps syncing as before.
+**automatic** backup has really arrived (one you make by hand doesn't count); until
+then the app keeps syncing as before. If no automatic backup arrives for over 8 days
+after that, the app raises a notification. It checks on boot and every
+`backup_interval_hours`.
 
 - Only backups for which this location is selected go to Proton. A backup you make
   with only the local location stays local.
@@ -84,8 +88,8 @@ backup has really arrived; until then the app keeps syncing as before.
 
 **Turning it off.** Press **Turn off** on the card and remove the WebDAV integration.
 Nothing is deleted: the backups Home Assistant stored stay in the Proton folder, but
-this app doesn't list them or clean them up. Its own sync starts again and uploads the
-backups that are in Home Assistant, so some may be in Proton twice.
+this app doesn't list them or clean them up. Its own sync starts again right away and
+uploads the backups that are in Home Assistant, so some may be in Proton twice.
 
 **Restoring on a new Home Assistant.** Install this app, connect it to Proton, and
 set up the location again with the same `drive_folder`; your backups then appear
@@ -93,7 +97,7 @@ under Settings → System → Backups. You can also download the `.tar` from
 [drive.proton.me](https://drive.proton.me) and upload it during onboarding.
 
 **Lost the password?** Press **New password** and enter the new one in the WebDAV
-integration; Home Assistant asks for it by itself the next time it uses the location.
+integration; Home Assistant asks for it the next time it uses the location.
 
 ## Configuration
 
@@ -235,8 +239,8 @@ app asks for access to the Home Assistant API.)
   network: only Home Assistant and other apps on the same machine can reach it, and
   every request needs its password. That password is random (192 bits), shown once,
   and kept by the app only as a hash.
-- Files the app writes (session, archives in transfer) are readable by its own user
-  only.
+- New files the app writes (session, archives in transfer) are readable by its own
+  user only.
 - The app runs under its own AppArmor profile (since 0.5.2): no mounts, no access
   to other processes, and only the few root capabilities it needs.
 

@@ -13,16 +13,25 @@
   [the steps](https://github.com/nicandris/ha-addon-proton-drive-backup/blob/main/proton_drive_backup/DOCS.md#use-proton-drive-as-a-backup-location).
   It is optional. Without it the add-on keeps syncing as before; with it, the
   add-on's own sync and clean-up stop once Home Assistant has stored its first
-  backup.
+  automatic backup. If those then stay away for over 8 days, you get a
+  notification.
 - The location has its own random password, shown once. The add-on keeps only a
   hash of it, and the location can't be reached from your network, only from
   inside Home Assistant.
 
 ### Changed
 
-- **Every file the add-on writes is now readable by the add-on's own user
-  only**, from the moment it is created. That includes backup archives while
-  they are being transferred.
+- **New files the add-on writes are readable by the add-on's own user only**,
+  from the moment they are created. That includes backup archives while they are
+  being transferred.
+- A scheduled sync that finds the add-on busy tries again a minute later instead
+  of skipping to the next interval.
+
+### Fixed
+
+- **A delete or clean-up that Proton refuses is now reported as failed.** The
+  Proton CLI reports success in that case, so the add-on counted the backup as
+  deleted while it was still there.
 
 ## 0.5.3.5
 

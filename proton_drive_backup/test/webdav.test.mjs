@@ -47,6 +47,24 @@ const hrefs = async () => {
     assert.equal(r.status, 207);
     return [...(await r.text()).matchAll(/<D:href>(.*?)<\/D:href>/g)].map((m) => decodeURIComponent(m[1])).slice(1).sort();
 };
+/** HA's metadata of an automatic backup. */
+const AUTO = JSON.stringify({ extra_metadata: { with_automatic_settings: true } });
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Send a request, let its sender give up while the lock is held, then let it run. */
+async function abandoned(method, path, body) {
+    let release;
+    const busy = o.whenIdle(() => new Promise((r) => { release = r; }));
+    const abort = new AbortController();
+    const request = dav(method, path, { body, signal: abort.signal }).catch(() => {});
+    await pause(200);
+    abort.abort();
+    await request;
+    await pause(100);
+    release();
+    await busy;
+    await pause(400);
+    await o.whenIdle(async () => {});
+}
 const calls = () => readFileSync(join(store, 'calls.log'), 'utf8').trim().split('\n');
 
 beforeEach(async () => {
@@ -54,7 +72,7 @@ beforeEach(async () => {
     delete process.env.PERMANENTLY_DELETE;
     for (const d of [folder, join(store, 'trash'), join(data, 'webdav-metadata')]) rmSync(d, { recursive: true, force: true });
     await mkdir(folder, { recursive: true });
-    for (const f of readdirSync(store).filter((n) => n.startsWith('fail-'))) rmSync(join(store, f));
+    for (const f of readdirSync(store).filter((n) => n.startsWith('fail-') || n.startsWith('refuse-'))) rmSync(join(store, f));
     await o.removeLocation();
     password = await o.createLocation();
     resetCache();
@@ -87,12 +105,12 @@ test('a backup makes the round trip: store, list, read, delete', async () => {
     const tar = Buffer.alloc(3_000_000, 'backup');
     assert.equal((await dav('PUT', '/Auto_1.tar', { body: tar })).status, 201);
     assert.equal(o.getLocation().active, false, 'an archive without metadata is not a stored backup yet');
-    assert.equal((await dav('PUT', '/Auto_1.metadata.json', { body: '{"a":1}' })).status, 201);
+    assert.equal((await dav('PUT', '/Auto_1.metadata.json', { body: AUTO })).status, 201);
     assert.equal(o.getLocation().active, true);
     assert.deepEqual(readFileSync(join(folder, 'Auto_1.tar')), tar);
 
     assert.deepEqual(await hrefs(), ['/Auto_1.metadata.json', '/Auto_1.tar']);
-    assert.deepEqual(await (await dav('GET', '/Auto_1.metadata.json')).json(), { a: 1 });
+    assert.deepEqual(await (await dav('GET', '/Auto_1.metadata.json')).json(), JSON.parse(AUTO));
     assert.deepEqual(Buffer.from(await (await dav('GET', '/Auto_1.tar')).arrayBuffer()), tar);
 
     assert.equal((await dav('DELETE', '/Auto_1.tar')).status, 204);
@@ -135,23 +153,67 @@ test('an archive cut off half-way is never uploaded', async () => {
 });
 
 test('metadata without its archive does not switch the mirror off', async () => {
-    assert.equal((await dav('PUT', '/lonely.metadata.json', { body: '{}' })).status, 201);
+    assert.equal((await dav('PUT', '/lonely.metadata.json', { body: AUTO })).status, 201);
     assert.equal(o.getLocation().active, false);
 });
 
-test('an upload whose sender left while it waited for its turn is skipped', async () => {
-    let release;
-    const busy = o.whenIdle(() => new Promise((r) => { release = r; }));
-    const abort = new AbortController();
-    const put = dav('PUT', '/late.tar', { body: 'x', signal: abort.signal }).catch(() => {});
-    await new Promise((r) => setTimeout(r, 200));
-    abort.abort();
-    await put;
-    await new Promise((r) => setTimeout(r, 100));
-    release();
-    await busy;
-    await new Promise((r) => setTimeout(r, 300));
+test('an archive whose sender left while it waited for its turn is skipped', async () => {
+    await abandoned('PUT', '/late.tar', 'x');
     assert.deepEqual(readdirSync(folder), []);
+});
+
+test('metadata is stored even if HA stopped waiting, so its archive is never orphaned', async () => {
+    await dav('PUT', '/a.tar', { body: 'x' });
+    await abandoned('PUT', '/a.metadata.json', AUTO);
+    assert.deepEqual(await hrefs(), ['/a.metadata.json', '/a.tar']);
+});
+
+test('a delete HA gave up on does not run later', async () => {
+    await dav('PUT', '/a.tar', { body: 'x' });
+    await dav('PUT', '/a.metadata.json', { body: AUTO });
+    await abandoned('DELETE', '/a.tar');
+    assert.equal((await dav('GET', '/a.tar')).status, 200);
+});
+
+test('metadata whose archive is gone is not listed', async () => {
+    writeFileSync(join(folder, 'half.metadata.json'), AUTO);
+    assert.deepEqual(await hrefs(), []);
+});
+
+test('a delete Proton refuses is an error', async () => {
+    await dav('PUT', '/a.tar', { body: 'x' });
+    writeFileSync(join(store, 'refuse-trash'), '');
+    assert.equal((await dav('DELETE', '/a.tar')).status, 502);
+    assert.deepEqual(await hrefs(), ['/a.tar']);
+});
+
+test('a delete does not trust an old listing', async () => {
+    await hrefs();
+    writeFileSync(join(folder, 'new.tar'), 'x');
+    assert.equal((await dav('DELETE', '/new.tar')).status, 204);
+    assert.deepEqual(readdirSync(folder), []);
+});
+
+test('a wrong password on a big upload is still answered with 401', async () => {
+    const r = await dav('PUT', '/a.tar', { headers: { Authorization: basic('proton', 'old') }, body: Buffer.alloc(30_000_000) });
+    assert.equal(r.status, 401);
+});
+
+test('a backup made by hand does not switch the mirror off', async () => {
+    await dav('PUT', '/a.tar', { body: 'x' });
+    await dav('PUT', '/a.metadata.json', { body: '{"extra_metadata":{"with_automatic_settings":false}}' });
+    assert.equal(o.getLocation().active, false);
+});
+
+test('HA in charge but no automatic backup for over 8 days is reported', async () => {
+    await o.activateLocation();
+    await o.runSync();
+    assert.equal(o.getStatus().lastError, null);
+    const file = join(data, 'location.json');
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), lastStored: Date.now() - 9 * 86400e3 }));
+    await o.loadLocation();
+    await o.runSync();
+    assert.match(o.getStatus().lastError, /over 8 days/);
 });
 
 test('after a change of drive_folder only the new folder is listed', async () => {
@@ -195,7 +257,7 @@ test('a listing is still answered while an upload holds the lock', async () => {
 
 test('once HA is in charge the mirror stands down, also after a restart; turning it off brings it back', async () => {
     await dav('PUT', '/a.tar', { body: 'x' });
-    await dav('PUT', '/a.metadata.json', { body: '{}' });
+    await dav('PUT', '/a.metadata.json', { body: AUTO });
     const before = calls().length;
     await o.runSync(); // would fail on the unreachable Supervisor if it mirrored
     assert.equal(o.getStatus().lastError, null);
@@ -214,7 +276,7 @@ test('once HA is in charge the mirror stands down, also after a restart; turning
 test('fileNameFor maps awkward names to one safe filename and refuses the rest', () => {
     assert.equal(fileNameFor('/a%20b%3A%5Bc%5D%2Fd.tar'), 'a b__c__d.tar');
     assert.equal(fileNameFor('/%2E%2E/%2E%2E/etc.tar'), '.._.._etc.tar');
-    for (const bad of ['/', '/x.txt', '/.tar', '/%zz.tar', `/${'a'.repeat(300)}.tar`]) assert.equal(fileNameFor(bad), null, bad);
+    for (const bad of ['/', '/x.txt', '/.tar', '/%zz.tar', `/${'a'.repeat(300)}.tar`, `/${'a'.repeat(249)}.tar`]) assert.equal(fileNameFor(bad), null, bad);
 });
 
 test('applyRecent: our own changes outrank a lagging listing, but only for a while', () => {

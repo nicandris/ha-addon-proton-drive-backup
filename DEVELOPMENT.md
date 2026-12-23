@@ -111,7 +111,7 @@ subfolder whose name is the slug. That is why the repo name and the
 
 **Scheduling** (`orchestrator.scheduleNextSync`): one chained `setTimeout` —
 `main` arms it for 5 s after boot, and every sync re-arms it
-`backup_interval_hours` after it *finished* (nothing when that is 0). The delay is
+`backup_interval_hours` after it *finished* (nothing when that is 0), or a minute later when it found the lock taken. The delay is
 clamped to setTimeout's 2^31−1 ms limit (596 h; deliberately NOT a schema cap —
 that would stop an existing install with a larger value from starting),
 and a panel change of the interval re-arms it at once.
@@ -277,7 +277,8 @@ The CLI signals errors via **exit code (1) + plain-text stderr even with
 - `downloadPath(remotePath, localFolder)` — `filesystem download` of one path, or
   an array of them in one CLI call, into a folder (keeps the remote filename, except
   that `: < > " | ? * \` become `_`), same stall timeout; throws on failure.
-- `trash(remotePath)` — `filesystem trash`; throws on failure.
+- `trash(remotePath)` — `filesystem trash`; throws on failure. `trash` and `delete` exit
+  0 even when Proton refused the item; a `❌` line is the only sign (`refusedNode`).
 - `trashedUids(name)` / `deleteFromTrash(name, {keep})` — the trash is flat, so
   same-named nodes are addressed by UID. `removeRemote` records the UIDs already
   trashed under that name, trashes, then purges all **but** those — only the node
@@ -545,21 +546,30 @@ HA's built-in WebDAV integration (`aiowebdav2`) is the client; this serves just 
 uses: `PROPFIND`, `GET`, `PUT`, `DELETE` of `*.tar` / `*.metadata.json` in one flat
 folder (`drive_folder`). `MKCOL` is a 405, so the integration's backup path must be `/`.
 
-- **State** is `/data/location.json` = `{passwordHash, active}`, owned by the
+- **State** is `/data/location.json` = `{passwordHash, active, lastStored}`, owned by the
   orchestrator. The password is 24 random bytes, so an unsalted SHA-256 is enough; do
   not reuse this for a password a person picks. An unreadable file means off.
-- **`active`** is set by the first metadata upload whose archive is there too. From then
-  on `runSync` does only the session check, and `createBackupNow`/`pruneHALocalNow`
-  refuse. Until then the mirror runs, so there is never a gap without offsite copies.
+- **`active`** is set by the first metadata upload of an **automatic** backup
+  (`extra_metadata.with_automatic_settings`) whose archive is there too; a manual one
+  says nothing about the next scheduled one. From then on `runSync` checks only the
+  session and that an automatic backup arrived in the last 8 days (HA's rarest schedule
+  is weekly), and `createBackupNow`/`pruneHALocalNow` refuse.
 - **HA's timeouts shape the rest.** Archive transfers get 12 h, everything else 30 s.
   Listings are cached for 5 min and served from memory while a transfer holds the lock;
   metadata is cached in `/data/webdav-metadata` and missing files are fetched in ONE CLI
   call. Our own changes outrank a listing for 2 min, as Proton can lag behind.
 - **Never report what isn't true.** A `PUT` is answered after Proton has the file. A
-  cut-off upload is never sent on, and an archive whose sender has left is trashed: HA
-  recorded a failure and would never show it. A failed listing is an error, not empty.
-- **`DELETE` of a missing file is 204.** HA deletes the archive, then the metadata, and
-  stops at the first error; a 404 would leave a half-deleted backup in its list for good.
+  cut-off upload is never sent on. A failed listing is an error, not empty.
+- **HA may give up on any request.** An archive whose sender has left is trashed (HA
+  recorded a failure and would never show it), but its *metadata* is stored regardless,
+  or the archive would be orphaned. An abandoned `DELETE` is dropped. Metadata without an
+  archive is not listed. Known gap: a restart between the two uploads leaves an archive
+  that neither HA nor the panel lists.
+- **`DELETE` of a missing file is 204**, after a fresh listing. HA deletes the archive,
+  then the metadata, and stops at the first error; a 404 would leave a half-deleted
+  backup in its list for good.
+- **Early errors drain the request body** instead of closing: HA would see a reset
+  connection rather than the 401 and not ask for the new password.
 - **Names** come from HA's backup name; `fileNameFor` maps every character the CLI treats
   specially to `_`.
 - No `ports:` in `config.yaml`: reachable on the hassio network only.

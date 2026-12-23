@@ -267,13 +267,16 @@ export function webdavStagingDir() {
 // When it is set up, Home Assistant can store backups here itself. Two parties
 // deciding what belongs in Proton would undo each other's work (HA deletes an
 // old copy, the mirror uploads it again), so the mirror sync, its retention and
-// the local clean-up stop — but only once HA has really stored a backup, so that
-// switching over never leaves a gap without offsite copies.
+// the local clean-up stop — but only once HA has really stored an AUTOMATIC
+// backup: a one-off manual one says nothing about the next scheduled one.
 
 export const WEBDAV_PORT = 8098;
 export const WEBDAV_USER = 'proton';
 
-/** { passwordHash, active } or null. The password itself is never stored. */
+/** Longer than HA's rarest schedule (weekly) without a backup = tell the user. */
+const LOCATION_STALE_MS = 8 * 24 * 3600 * 1000;
+
+/** { passwordHash, active, lastStored } or null. The password itself is never stored. */
 let location = null;
 const locationFile = () => join(process.env.DATA_DIR || '/data', 'location.json');
 
@@ -293,7 +296,7 @@ export async function loadLocation() {
     try {
         const saved = JSON.parse(await readFile(locationFile(), 'utf8'));
         if (!/^[0-9a-f]{64}$/.test(saved?.passwordHash)) throw new Error('no password hash');
-        location = { passwordHash: saved.passwordHash, active: saved.active === true };
+        location = { passwordHash: saved.passwordHash, active: saved.active === true, lastStored: Number(saved.lastStored) || 0 };
     } catch (err) {
         if (err.code !== 'ENOENT') {
             console.error(`[orchestrator] ${locationFile()} is unusable (${err.message}) — the backup location is off, set it up again in the panel`);
@@ -313,7 +316,7 @@ export function hashPassword(password) {
  */
 export async function createLocation() {
     const password = randomBytes(24).toString('base64url');
-    await saveLocation({ passwordHash: hashPassword(password), active: !!location?.active });
+    await saveLocation({ active: false, lastStored: 0, ...location, passwordHash: hashPassword(password) });
     return password;
 }
 
@@ -323,11 +326,12 @@ export async function removeLocation() {
     location = null;
 }
 
-/** Called when a backup and its metadata have arrived through the location. */
+/** Called when an automatic backup has arrived whole through the location. */
 export async function activateLocation() {
-    if (!location || location.active) return;
-    await saveLocation({ ...location, active: true });
-    console.log('[orchestrator] Home Assistant now stores its backups in Proton Drive itself — the add-on\'s own sync and clean-up are off');
+    if (!location) return;
+    const first = !location.active;
+    await saveLocation({ ...location, active: true, lastStored: Date.now() });
+    if (first) console.log('[orchestrator] Home Assistant now stores its backups in Proton Drive itself — the add-on\'s own sync and clean-up are off');
 }
 
 /** The hash to check requests against, or null when the location is off. */
@@ -889,6 +893,10 @@ export function scheduleNextSync(delayMs) {
     state.nextSyncEpoch = Date.now() + delay;
     syncTimer = setTimeout(() => {
         syncTimer = null;
+        if (syncing) { // e.g. a backup-location transfer: soon, not an interval later
+            scheduleNextSync(60 * 1000);
+            return;
+        }
         runSync()
             .catch((err) => console.error(`[orchestrator] Scheduled sync error: ${err.message}`))
             // A settings change during the sync may already have re-armed it.
@@ -1266,9 +1274,16 @@ export async function runSync() {
         try {
             state.lastError = null;
             if (!(await requireSession())) return;
-            // Home Assistant is in charge: all that's left is the session check
-            // above, so an expired sign-in is still reported.
-            if (location?.active) return;
+            // Home Assistant is in charge. What's left is telling the user when that
+            // stopped working: the session check above, and backups not arriving
+            // (location switched off for automatic backups, integration removed…).
+            if (location?.active) {
+                if (Date.now() - location.lastStored > LOCATION_STALE_MS) {
+                    throw new Error('Home Assistant has not stored an automatic backup in Proton Drive for over 8 days. '
+                        + 'Check the location under Settings → System → Backups, or turn the backup location off in the panel.');
+                }
+                return;
+            }
             const failures = await mirrorAndPrune();
             if (failures) {
                 console.error(`[orchestrator] Sync finished with ${failures} error(s) — last successful sync stays ${state.lastSync || 'never'}`);

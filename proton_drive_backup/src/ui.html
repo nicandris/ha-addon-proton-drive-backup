@@ -245,13 +245,13 @@ async function refresh() {
     hasLocation = !!loc;
     locationCard.style.display = 'block';
     document.getElementById('mirrorCard').style.display = loc && loc.active ? 'none' : 'block';
-    locationCard.innerHTML =
+    var locationHtml =
       '<h2 style="font-size:1.1rem;margin-top:0">Backup location</h2>' +
       '<p class="hint">' + (!loc
         ? 'Optional: let Home Assistant store its backups in Proton Drive directly and manage them itself, under Settings → System → Backups.'
         : loc.active
-          ? 'Home Assistant stores, keeps and restores its backups in Proton Drive itself, under Settings → System → Backups. The list below shows only older copies made by this app; delete them when you no longer need them. Of the settings, the sync interval, the keep-counts and the name prefix do nothing now.'
-          : 'Waiting for the first backup from Home Assistant. Add the WebDAV integration with these details, then turn it on as a location under Settings → System → Backups. Until a backup arrives, this app keeps syncing as before.') + '</p>' +
+          ? 'Home Assistant stores, keeps and restores its backups in Proton Drive itself, under Settings → System → Backups. The list below shows only older copies made by this app; delete them when you no longer need them. The keep-counts and the name prefix in the settings do nothing now.'
+          : 'Waiting for the first automatic backup from Home Assistant. Add the WebDAV integration with these details, then turn it on as a location under Settings → System → Backups. Until one arrives, this app keeps syncing as before.') + '</p>' +
       (loc
         ? '<div class="row"><span>URL</span><span>' + esc(loc.url || 'http://<hostname of this app>:' + loc.port) + '</span></div>' +
           '<div class="row"><span>Username</span><span>' + esc(loc.username) + '</span></div>' +
@@ -261,6 +261,8 @@ async function refresh() {
         : '') +
       '<div style="margin-top:.6rem"><button class="' + (loc ? 'ghost' : 'primary') + '" onclick="setLocationMode(\'create\')">' + (loc ? 'New password' : 'Set up') + '</button>' +
       (loc ? ' <button class="ghost" onclick="setLocationMode(\'remove\')">Turn off</button>' : '') + '</div>';
+    // Only when it changed: a poll would otherwise undo selecting the password.
+    if (locationHtml !== lastLocationHtml) locationCard.innerHTML = lastLocationHtml = locationHtml;
 
     var statsCard = document.getElementById('statsCard');
     if (loc && loc.active) {
@@ -471,6 +473,7 @@ document.getElementById('disconnectBtn').onclick = async function(){
 };
 var newPassword = null; // only in this page's memory, gone after a reload
 var hasLocation = false;
+var lastLocationHtml = '';
 async function setLocationMode(action) {
   if (action === 'remove' && !confirm('Turn the backup location off? Home Assistant can then no longer reach its backups in Proton Drive, and this app goes back to syncing. Nothing is deleted.')) return;
   if (action === 'create' && hasLocation && !confirm('Create a new password? The current one stops working until you enter the new one in the WebDAV integration.')) return;
