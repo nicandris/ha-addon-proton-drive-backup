@@ -19,6 +19,11 @@ your Proton password.
   `permanently_delete`.
 - Optional local clean-up that only removes backups already verified in Proton.
 - Restore and delete straight from the panel, plus live sync progress and stats.
+- A Home Assistant notification when a sync fails or Proton needs a new sign-in.
+- Optional: use Proton Drive as a **backup location** in Home Assistant itself.
+  Home Assistant then makes, keeps, restores and deletes the Proton copies under
+  Settings → System → Backups, through its built-in WebDAV integration.
+  [How to set it up](proton_drive_backup/DOCS.md#use-proton-drive-as-a-backup-location).
 
 ## Requirements
 
@@ -41,8 +46,13 @@ tab in Home Assistant.
 
 Backups are end-to-end encrypted by Proton before upload. The CLI's session
 token is stored as a plain file in the app's `/data` directory, because the
-container has no keyring. Keep the HA host and its backups protected, and
-**Disconnect** to revoke the session.
+container has no keyring. It is left out of Home Assistant backups. Keep the HA
+host protected, and **Disconnect** to revoke the session.
+
+The optional backup location is off until you set it up, has a random password
+of which the app keeps only a hash, and is reachable only from inside Home
+Assistant, not from your network. More in
+[DOCS.md](proton_drive_backup/DOCS.md#security).
 
 ## Disclaimer
 

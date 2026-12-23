@@ -391,6 +391,18 @@ test('uploadFile/downloadPath/trash resolve on success', async () => {
     await cli.trash('/my-files/f/x.tar');
 });
 
+test('trash and delete fail when Proton refuses the item, although the CLI exits 0', async () => {
+    clearFake();
+    process.env.FAKE_REFUSE = '❌ x.tar: not allowed\n';
+    process.env.FAKE_LIST_JSON = JSON.stringify([{ name: { ok: true, value: 'x.tar' }, type: 'file', uid: 'u1' }]);
+    await assert.rejects(() => cli.trash('/my-files/f/x.tar'), /not allowed/);
+    await assert.rejects(() => cli.deleteFromTrash('x.tar'), /not allowed/);
+    process.env.FAKE_REFUSE = '✅ x.tar\n';
+    await cli.trash('/my-files/f/x.tar');
+    delete process.env.FAKE_REFUSE;
+    clearFake();
+});
+
 test('P11: a hung upload/download is killed by its timeout instead of hanging forever', async () => {
     clearFake();
     process.env.FAKE_FS_HANG_MS = '20000';

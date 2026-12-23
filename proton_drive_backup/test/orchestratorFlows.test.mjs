@@ -436,6 +436,26 @@ test('P6/P7: each sync schedules the next one interval after it finished', async
     }
 });
 
+test('a scheduled sync that finds the lock taken comes back in a minute', async () => {
+    process.env.BACKUP_INTERVAL_HOURS = '24';
+    const { o, calls } = await load({});
+    let release;
+    const busy = o.whenIdle(() => new Promise((r) => { release = r; }));
+    mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
+    try {
+        o.scheduleNextSync(1000);
+        mock.timers.tick(1000);
+        assert.equal(o.getStatus().nextSyncEpoch, 61_000);
+        release();
+        await busy;
+        mock.timers.tick(60_000);
+        await settle(o);
+        assert.equal(calls.connectChecks, 1);
+    } finally {
+        mock.timers.reset();
+    }
+});
+
 test('P7: changing the interval in the panel reschedules the timer', async () => {
     process.env.BACKUP_INTERVAL_HOURS = '24';
     const { o, calls } = await load({});

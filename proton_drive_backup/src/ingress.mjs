@@ -18,6 +18,7 @@ import { createServer } from 'node:http';
 
 import * as cli from './protonCli.mjs';
 import * as orchestrator from './orchestrator.mjs';
+import { startWebdavServer, stopWebdavServer } from './webdav.mjs';
 import * as supervisor from './supervisor.mjs';
 import { getLogLevel, logLevels, setLogLevelStrict } from './logger.mjs';
 
@@ -68,11 +69,19 @@ function sendJson(res, status, obj) {
     res.end(body);
 }
 
+/** Refuse a mirror action while Home Assistant manages the backups itself. */
+function refusedByLocation(res) {
+    if (!orchestrator.getLocation()?.active) return false;
+    sendJson(res, 409, { ok: false, error: 'Home Assistant manages these backups itself. Use Settings → System → Backups.' });
+    return true;
+}
+
 function sendBusy(res) {
     sendJson(res, 409, { ok: false, error: 'A sync, backup or restore is already running — try again when it finishes.' });
 }
 
 function scheduleSummary() {
+    if (orchestrator.getLocation()?.active) return 'By Home Assistant (backup location)';
     const hours = orchestrator.getConfig().intervalHours;
     if (hours <= 0) return 'On boot + manual only';
     return `Every ${hours} hour${hours === 1 ? '' : 's'} (+ boot)`;
@@ -106,7 +115,7 @@ async function buildSnapshot() {
             backupsError = err.message;
         }
     }
-    const stats = await buildStats(backups);
+    const stats = await buildStats(backups.filter((b) => !b.incomplete));
     return { at: Date.now(), connected, backups, backupsError, stats };
 }
 
@@ -142,6 +151,16 @@ export function primeSnapshot() {
     refreshSnapshot();
 }
 
+let hostname = null;
+/** The backup location's settings for the panel (never the password), or null. */
+async function locationInfo() {
+    const location = orchestrator.getLocation();
+    if (!location) return null;
+    // Fetched once, in the background: /api/status must not wait for the Supervisor.
+    if (!hostname) supervisor.selfInfo().then((info) => { hostname = info?.hostname || null; }, () => {});
+    return { ...location, url: hostname && `http://${hostname}:${location.port}` };
+}
+
 async function buildStatus() {
     const status = orchestrator.getStatus();
     const snap = getSnapshotNonBlocking();
@@ -175,6 +194,7 @@ async function buildStatus() {
         logLevels: logLevels(), // the internal levels the dropdown offers
         schedule: scheduleSummary(),
         settings: orchestrator.getConfig(),
+        location: await locationInfo(),
         lastSync: status.lastSync,
         lastError: status.lastError || backupsError,
         nextSyncEpoch: status.nextSyncEpoch,
@@ -380,6 +400,7 @@ async function handle(req, res) {
     }
 
     if (method === 'POST' && path === '/api/create-backup') {
+        if (refusedByLocation(res)) return;
         // Would otherwise answer "started" and then silently skip.
         if (orchestrator.getStatus().syncing) return sendBusy(res);
         invalidateSnapshot();
@@ -412,7 +433,28 @@ async function handle(req, res) {
         return;
     }
 
+    // Set the backup location up, or give it a new password. The answer is the
+    // only place the password ever appears; the add-on keeps just a hash.
+    if (method === 'POST' && path === '/api/location/create') {
+        const password = await orchestrator.createLocation();
+        startWebdavServer();
+        res.setHeader('Cache-Control', 'no-store');
+        sendJson(res, 200, { ok: true, password });
+        return;
+    }
+
+    if (method === 'POST' && path === '/api/location/remove') {
+        const wasActive = orchestrator.getLocation()?.active;
+        await orchestrator.removeLocation();
+        stopWebdavServer();
+        // The mirror is in charge again: catch up now, not an interval later.
+        if (wasActive) orchestrator.scheduleNextSync(1000);
+        sendJson(res, 200, { ok: true });
+        return;
+    }
+
     if (method === 'POST' && path === '/api/sync-now') {
+        if (refusedByLocation(res)) return;
         // Upload existing HA backups now. Kick off but don't block the response
         // on full completion (409 if something is already running).
         if (orchestrator.getStatus().syncing) return sendBusy(res);
@@ -425,6 +467,7 @@ async function handle(req, res) {
     }
 
     if (method === 'POST' && path === '/api/prune-ha') {
+        if (refusedByLocation(res)) return;
         // Manual local clean-up: delete local HA backups beyond the newest N,
         // but only ones confirmed present in Proton. Await so the UI can report.
         try {

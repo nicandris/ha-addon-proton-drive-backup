@@ -12,8 +12,13 @@
 import { setLogLevel } from './logger.mjs';
 
 import { startIngressServer } from './ingress.mjs';
-import { cleanStagingDir, getRuntimeConfig, MAX_SYNC_INTERVAL_HOURS, scheduleNextSync } from './orchestrator.mjs';
+import { cleanStagingDir, getRuntimeConfig, loadLocation, MAX_SYNC_INTERVAL_HOURS, scheduleNextSync } from './orchestrator.mjs';
 import { secureSessionStore } from './protonCli.mjs';
+import { startWebdavServer } from './webdav.mjs';
+
+// Everything this process and the Proton CLI create (sign-in session, staged
+// archives) is private to the add-on's own user from the moment it exists.
+process.umask(0o077);
 
 async function main() {
     // One config source: orchestrator.getRuntimeConfig() (never carries the
@@ -38,7 +43,11 @@ async function main() {
     await secureSessionStore();
     await cleanStagingDir().catch((err) => console.warn(`[main] Staging clean-up failed: ${err.message}`));
 
+    if ((await loadLocation())?.active) {
+        console.log('Home Assistant manages the backups in Proton Drive (backup location): the add-on\'s own sync is off');
+    }
     startIngressServer();
+    startWebdavServer();
 
     if (config.intervalHours > MAX_SYNC_INTERVAL_HOURS) {
         console.warn(`[main] backup_interval_hours=${config.intervalHours} is longer than a timer can wait; `

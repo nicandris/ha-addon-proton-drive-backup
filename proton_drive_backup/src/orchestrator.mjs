@@ -30,6 +30,7 @@
  * the ingress server).
  */
 
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -75,7 +76,7 @@ function recordError(message) {
 }
 
 /** Update the live activity/progress shown in the UI while a sync runs. */
-function setActivity(activity, progress = null) {
+export function setActivity(activity, progress = null) {
     state.activity = activity;
     state.progress = progress;
 }
@@ -257,6 +258,92 @@ function restoreDir() {
     return join(tmpDir(), 'restore');
 }
 
+/** Where the WebDAV server stages files, one sub-directory per request. */
+export function webdavStagingDir() {
+    return join(tmpDir(), 'webdav');
+}
+
+// --- Backup location (webdav.mjs) --------------------------------------------
+// When it is set up, Home Assistant can store backups here itself. Two parties
+// deciding what belongs in Proton would undo each other's work (HA deletes an
+// old copy, the mirror uploads it again), so the mirror sync, its retention and
+// the local clean-up stop — but only once HA has really stored an AUTOMATIC
+// backup: a one-off manual one says nothing about the next scheduled one.
+
+export const WEBDAV_PORT = 8098;
+export const WEBDAV_USER = 'proton';
+
+/** Longer than HA's rarest schedule (weekly) without a backup = tell the user. */
+const LOCATION_STALE_MS = 8 * 24 * 3600 * 1000;
+
+/** { passwordHash, active, lastStored } or null. The password itself is never stored. */
+let location = null;
+const locationFile = () => join(process.env.DATA_DIR || '/data', 'location.json');
+
+const LOCATION_MESSAGE = 'Home Assistant manages the backups in Proton Drive (backup location). '
+    + 'Use Settings → System → Backups, or turn the backup location off in the panel.';
+
+async function saveLocation(next) {
+    const tmp = `${locationFile()}.tmp`;
+    await writeFile(tmp, JSON.stringify(next), { mode: 0o600 });
+    await rename(tmp, locationFile());
+    location = next;
+}
+
+/** Read the saved state at boot. Unreadable = off: the mirror sync then carries on. */
+export async function loadLocation() {
+    location = null;
+    try {
+        const saved = JSON.parse(await readFile(locationFile(), 'utf8'));
+        if (!/^[0-9a-f]{64}$/.test(saved?.passwordHash)) throw new Error('no password hash');
+        location = { passwordHash: saved.passwordHash, active: saved.active === true, lastStored: Number(saved.lastStored) || 0 };
+    } catch (err) {
+        if (err.code !== 'ENOENT') {
+            console.error(`[orchestrator] ${locationFile()} is unusable (${err.message}) — the backup location is off, set it up again in the panel`);
+        }
+    }
+    return location;
+}
+
+/** SHA-256 is enough here: the input is 192 random bits, not a human's password. */
+export function hashPassword(password) {
+    return createHash('sha256').update(String(password)).digest('hex');
+}
+
+/**
+ * Turn the location on, or replace its password. Returns the new password, the
+ * only time it exists outside Home Assistant: only its hash is kept.
+ */
+export async function createLocation() {
+    const password = randomBytes(24).toString('base64url');
+    await saveLocation({ active: false, lastStored: 0, ...location, passwordHash: hashPassword(password) });
+    return password;
+}
+
+/** Turn it off; the mirror sync is back in charge. Backups in Proton stay. */
+export async function removeLocation() {
+    await rm(locationFile(), { force: true });
+    location = null;
+}
+
+/** Called when an automatic backup has arrived whole through the location. */
+export async function activateLocation() {
+    if (!location) return;
+    const first = !location.active;
+    await saveLocation({ ...location, active: true, lastStored: Date.now() });
+    if (first) console.log('[orchestrator] Home Assistant now stores its backups in Proton Drive itself — the add-on\'s own sync and clean-up are off');
+}
+
+/** The hash to check requests against, or null when the location is off. */
+export function locationPasswordHash() {
+    return location?.passwordHash ?? null;
+}
+
+/** For the panel (no hash): null when the location is off. */
+export function getLocation() {
+    return location && { active: location.active, port: WEBDAV_PORT, username: WEBDAV_USER };
+}
+
 function fmtBytes(n) {
     if (!Number.isFinite(n)) return String(n);
     const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -280,6 +367,7 @@ export async function cleanStagingDir() {
     const dir = tmpDir();
     await mkdir(dir, { recursive: true }).catch(() => {});
     await rm(restoreDir(), { recursive: true, force: true }).catch(() => {}); // an interrupted restore
+    await rm(webdavStagingDir(), { recursive: true, force: true }).catch(() => {}); // interrupted transfers
     let names = [];
     try {
         names = await readdir(dir);
@@ -309,7 +397,7 @@ export async function cleanStagingDir() {
 }
 
 /** Free bytes on the filesystem holding `dir`, or null if it can't be read. */
-async function freeSpaceBytes(dir) {
+export async function freeSpaceBytes(dir) {
     try {
         const st = await statfs(dir);
         return Number(st.bsize) * Number(st.bavail);
@@ -351,7 +439,7 @@ function assertValidRemoteName(name) {
 }
 
 /** Resolve (and create if needed) the remote backup folder under /my-files. */
-async function remoteFolder() {
+export async function remoteFolder() {
     const { driveFolder } = cfg();
     if (cachedFolderKey === driveFolder && cachedFolderPath) return cachedFolderPath;
     const path = await cli.ensureFolder(`/my-files/${driveFolder}`);
@@ -805,6 +893,10 @@ export function scheduleNextSync(delayMs) {
     state.nextSyncEpoch = Date.now() + delay;
     syncTimer = setTimeout(() => {
         syncTimer = null;
+        if (syncing) { // e.g. a backup-location transfer: soon, not an interval later
+            scheduleNextSync(60 * 1000);
+            return;
+        }
         runSync()
             .catch((err) => console.error(`[orchestrator] Scheduled sync error: ${err.message}`))
             // A settings change during the sync may already have re-armed it.
@@ -827,9 +919,15 @@ export function getStatus() {
     };
 }
 
+/** The filename Home Assistant gives an archive in the backup location. */
+const HA_ARCHIVE_RE = /_\d{4}-\d\d-\d\d_\d\d\.\d\d_\d{8}\.tar$/;
+
 /**
- * List the mirrored backups currently in Proton Drive (for the UI). Returns
- * [{ name, size?, date? }] where `name` is the remote filename (the id used by
+ * List the mirrored backups currently in Proton Drive (for the UI), plus
+ * archives from the backup location without their metadata (`incomplete`): the
+ * add-on stopped between the two uploads, so HA doesn't list them. Shown rather
+ * than deleted, because HA's `webdav.upload_file` action can put one there on
+ * purpose. Returns [{ name, size?, date?, incomplete? }] where `name` is the remote filename (the id used by
  * restore/delete) and `date` comes from the Proton entry. Returns [] if not
  * connected or the folder is empty.
  */
@@ -838,9 +936,11 @@ export async function listProtonBackups() {
     // Lenient list: this is display only, so an unreadable folder showing as
     // empty is harmless (the sync path uses cli.listStrict instead).
     const entries = await cli.list(folder);
+    const names = new Set(entries.map((e) => e.name));
+    const incomplete = (name) => HA_ARCHIVE_RE.test(name) && !names.has(name.replace(/\.tar$/, '.metadata.json'));
     return entries
-        .filter((e) => isOurRemoteFile(e.name))
-        .map((e) => ({ name: e.name, size: e.size, date: e.date }));
+        .filter((e) => isOurRemoteFile(e.name) || incomplete(e.name))
+        .map((e) => ({ name: e.name, size: e.size, date: e.date, ...(incomplete(e.name) && { incomplete: true }) }));
 }
 
 /**
@@ -848,11 +948,22 @@ export async function listProtonBackups() {
  * Proton trash too — trashed files still count against the storage quota.
  */
 async function removeRemote(folder, name) {
+    const purge = await trashRemote(folder, name);
+    await purge();
+}
+
+/**
+ * The first half of `removeRemote`: trash the file, and return the function that
+ * purges it from the trash (a no-op without `permanently_delete`).
+ */
+export async function trashRemote(folder, name) {
     const permanently = cfg().permanentlyDelete;
     // Only the node trashed HERE is purged — not older same-named trash.
     const alreadyTrashed = permanently ? await cli.trashedUids(name) : [];
     await cli.trash(`${folder}/${name}`);
-    if (permanently) await cli.deleteFromTrash(name, { keep: alreadyTrashed });
+    return async () => {
+        if (permanently) await cli.deleteFromTrash(name, { keep: alreadyTrashed });
+    };
 }
 
 /** Delete one mirrored backup (trash, or permanently) by its remote filename. */
@@ -1027,6 +1138,8 @@ export async function pruneProton() {
  */
 export function pruneHALocalNow() {
     return exclusively(async () => {
+        // Its safety check knows only the mirror's own copies.
+        if (location?.active) throw new Error(LOCATION_MESSAGE);
         setActivity('Cleaning up local Home Assistant backups…');
         return pruneHALocal();
     });
@@ -1099,6 +1212,16 @@ async function exclusively(fn) {
     }
 }
 
+/**
+ * `exclusively`, but waiting for the lock instead of failing when it is taken.
+ * ponytail: polling, no queue — order among waiters is not guaranteed; make it a
+ * promise queue if that ever matters.
+ */
+export async function whenIdle(fn) {
+    while (syncing) await new Promise((resolve) => setTimeout(resolve, 100));
+    return exclusively(fn);
+}
+
 /** The connection check every sync-like operation starts with. */
 async function requireSession() {
     setActivity('Checking connection…');
@@ -1159,6 +1282,16 @@ export async function runSync() {
         try {
             state.lastError = null;
             if (!(await requireSession())) return;
+            // Home Assistant is in charge. What's left is telling the user when that
+            // stopped working: the session check above, and backups not arriving
+            // (location switched off for automatic backups, integration removed…).
+            if (location?.active) {
+                if (Date.now() - location.lastStored > LOCATION_STALE_MS) {
+                    throw new Error('Home Assistant has not stored an automatic backup in Proton Drive for over 8 days. '
+                        + 'Check the location under Settings → System → Backups, or turn the backup location off in the panel.');
+                }
+                return;
+            }
             const failures = await mirrorAndPrune();
             if (failures) {
                 console.error(`[orchestrator] Sync finished with ${failures} error(s) — last successful sync stays ${state.lastSync || 'never'}`);
@@ -1188,6 +1321,7 @@ export async function createBackupNow() {
         try {
             state.lastError = null;
             if (!(await requireSession())) return;
+            if (location?.active) throw new Error(LOCATION_MESSAGE);
             const { backupPassword } = cfg();
             const name = `Manual backup ${new Date().toISOString()}`;
             setActivity('Creating Home Assistant backup…');

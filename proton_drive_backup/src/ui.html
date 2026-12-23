@@ -101,7 +101,8 @@
     <div class="card" id="connectedCard" style="display:none">
       <button class="ghost" id="disconnectBtn">Disconnect</button>
     </div>
-    <div class="card">
+    <div class="card" id="locationCard" style="display:none"></div>
+    <div class="card" id="mirrorCard">
       <button class="primary" id="createBackup" style="margin-right:.35rem">Create backup</button>
       <button class="primary" id="syncNow">Sync now</button>
       <button class="ghost" id="pruneHA" style="margin-left:.35rem">Clean up local backups</button>
@@ -205,8 +206,9 @@ async function refresh() {
       '</div>' +
       progressHtml +
       '<div class="row"><span>Schedule</span><span>' + esc(s.schedule || '') + '</span></div>' +
+      (s.location && s.location.active ? '' : // no syncs of our own then
       '<div class="row"><span>Last sync</span><span>' + esc(s.lastSync ? new Date(s.lastSync).toLocaleString() : 'never') + '</span></div>' +
-      '<div class="row"><span>Next sync</span><span>' + esc(next) + '</span></div>' +
+      '<div class="row"><span>Next sync</span><span>' + esc(next) + '</span></div>') +
       '<div class="row"><span>Appearance</span><span>' +
         '<select id="themeSel" onchange="setTheme(this.value)">' +
         [['auto', 'Auto (match HA)'], ['light', 'Light'], ['dark', 'Dark']].map(function(o){
@@ -238,8 +240,34 @@ async function refresh() {
       ? 'Local clean-up is off (keep_automatic_in_ha and keep_app_in_ha are both 0). Set one to keep only the newest N in Home Assistant.'
       : 'Deletes local HA backups beyond the newest ' + keepAutomaticInHA + ' automatic / ' + keepAppInHA + ' app — only ones already copied to Proton.';
 
+    var locationCard = document.getElementById('locationCard');
+    var loc = s.location;
+    hasLocation = !!loc;
+    locationCard.style.display = 'block';
+    document.getElementById('mirrorCard').style.display = loc && loc.active ? 'none' : 'block';
+    var locationHtml =
+      '<h2 style="font-size:1.1rem;margin-top:0">Backup location</h2>' +
+      '<p class="hint">' + (!loc
+        ? 'Optional: let Home Assistant store its backups in Proton Drive directly and manage them itself, under Settings → System → Backups.'
+        : loc.active
+          ? 'Home Assistant stores, keeps and restores its backups in Proton Drive itself, under Settings → System → Backups. The list below shows only older copies made by this app and interrupted uploads; delete them when you no longer need them. The keep-counts and the name prefix in the settings do nothing now.'
+          : 'Waiting for the first automatic backup from Home Assistant. Add the WebDAV integration with these details, then turn it on as a location under Settings → System → Backups. Until one arrives, this app keeps syncing as before.') + '</p>' +
+      (loc
+        ? '<div class="row"><span>URL</span><span>' + esc(loc.url || 'http://<hostname of this app>:' + loc.port) + '</span></div>' +
+          '<div class="row"><span>Username</span><span>' + esc(loc.username) + '</span></div>' +
+          '<div class="row"><span>Password</span><span>' + (newPassword
+            ? '<code>' + esc(newPassword) + '</code><br><em style="opacity:.7">Copy it now: it is not stored and won\'t be shown again.</em>'
+            : '<em style="opacity:.7">not stored, so it can\'t be shown</em>') + '</span></div>'
+        : '') +
+      '<div style="margin-top:.6rem"><button class="' + (loc ? 'ghost' : 'primary') + '" onclick="setLocationMode(\'create\')">' + (loc ? 'New password' : 'Set up') + '</button>' +
+      (loc ? ' <button class="ghost" onclick="setLocationMode(\'remove\')">Turn off</button>' : '') + '</div>';
+    // Only when it changed: a poll would otherwise undo selecting the password.
+    if (locationHtml !== lastLocationHtml) locationCard.innerHTML = lastLocationHtml = locationHtml;
+
     var statsCard = document.getElementById('statsCard');
-    if (s.stats) {
+    if (loc && loc.active) {
+      statsCard.style.display = 'none'; // counts only the mirror's own copies
+    } else if (s.stats) {
       var st = s.stats;
       var bucketLine = function(auto, app){
         if (auto == null || app == null) return '';
@@ -359,7 +387,7 @@ function renderRows() {
   var tbody = document.getElementById('backupRows');
   tbody.innerHTML = rows.map(function(b){
       return '<tr><td>' + esc(b.date ? new Date(b.date).toLocaleString() : '') + '</td>' +
-        '<td>' + esc(b.name || '') + '</td>' +
+        '<td>' + esc(b.name || '') + (b.incomplete ? '<br><em style="opacity:.7">Upload was interrupted: not listed in Home Assistant</em>' : '') + '</td>' +
         '<td>' + esc(fmtSize(b.size)) + '</td>' +
         '<td class="actions">' +
           '<button class="restore" data-name="' + encodeURIComponent(b.name) + '">Restore</button>' +
@@ -443,6 +471,20 @@ document.getElementById('disconnectBtn').onclick = async function(){
   } catch (e) { alert('Error: ' + e); }
   refresh();
 };
+var newPassword = null; // only in this page's memory, gone after a reload
+var hasLocation = false;
+var lastLocationHtml = '';
+async function setLocationMode(action) {
+  if (action === 'remove' && !confirm('Turn the backup location off? Home Assistant can then no longer reach its backups in Proton Drive, and this app goes back to syncing. Nothing is deleted.')) return;
+  if (action === 'create' && hasLocation && !confirm('Create a new password? The current one stops working until you enter the new one in the WebDAV integration.')) return;
+  try {
+    var r = await fetch('api/location/' + action, { method: 'POST' });
+    var j = await r.json();
+    if (!j.ok) alert('Error: ' + (j.error || 'unknown'));
+    else newPassword = j.password || null;
+  } catch (e) { alert('Error: ' + e); }
+  refresh();
+}
 var settingsDirty = false;
 async function saveSettings() {
   var btn = document.getElementById('saveSettings');
