@@ -64,10 +64,25 @@
   .delete { background: var(--error-color); color: var(--text-primary-color); }
   .ghost { background: var(--secondary-background-color); color: var(--primary-text-color); }
   table { width: 100%; border-collapse: collapse; }
-  th, td { text-align: left; padding: .5rem .4rem; border-bottom: 1px solid var(--divider-color); font-size: .9rem; word-break: break-all; }
+  th, td { text-align: left; padding: .5rem .4rem; border-bottom: 1px solid var(--divider-color); font-size: .9rem; }
+  td:nth-child(2) { overflow-wrap: anywhere; }
   th { color: var(--secondary-text-color); font-weight: 600; }
+  /* Too narrow for four columns: name, then date and size, then the buttons. */
+  @media (max-width: 720px) {
+    table, thead, tbody { display: block; }
+    thead tr { display: flex; gap: 1rem; border-bottom: 1px solid var(--divider-color); }
+    th:last-child { display: none; }
+    tbody tr { display: grid; grid-template-columns: 1fr auto; padding: .5rem 0; border-bottom: 1px solid var(--divider-color); }
+    th, td { border-bottom: none; }
+    td { padding: .15rem .4rem; }
+    td:nth-child(2) { order: -1; grid-column: 1 / -1; }
+    td.actions, td[colspan] { grid-column: 1 / -1; }
+  }
   .err { color: var(--error-color); white-space: pre-wrap; }
-  .actions button { margin-right: .35rem; }
+  .actions button { margin: .1rem .35rem .1rem 0; white-space: nowrap; }
+  .pager { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .75rem; font-size: .9rem; color: var(--secondary-text-color); }
+  .pager label { margin-right: auto; }
+  @media (max-width: 720px) { .pager label { flex: 1 0 100%; } #pageInfo { margin-right: auto; } }
   select, input.setting { font-size: .85rem; font-family: inherit; border: 1px solid var(--divider-color); border-radius: 4px; padding: .2rem .4rem; background: var(--card-background-color); color: var(--primary-text-color); cursor: pointer; }
   input.setting { cursor: text; }
   input.setting[type=text] { width: min(17rem, 45vw); box-sizing: border-box; }
@@ -130,6 +145,12 @@
     <thead><tr><th data-sort="date">Date</th><th data-sort="name">Name</th><th data-sort="size">Size</th><th>Actions</th></tr></thead>
     <tbody id="backupRows"><tr><td colspan="4">Loading…</td></tr></tbody>
   </table>
+  <div class="pager" id="pager" style="display:none">
+    <label>Per page <select id="pageSize"><option>10</option><option>20</option><option>30</option><option value="0">All</option></select></label>
+    <span id="pageInfo"></span>
+    <button class="ghost" id="pagePrev">Previous</button>
+    <button class="ghost" id="pageNext">Next</button>
+  </div>
 </div>
 <script>
 // EVERY piece of server-provided text goes through esc() before it reaches
@@ -366,6 +387,7 @@ async function refresh() {
 
     lastBackups = s.backups || [];
     if (lastBackups.length === 0) {
+      document.getElementById('pager').style.display = 'none';
       document.getElementById('backupRows').innerHTML = s.pending
         ? '<tr><td colspan="4"><span class="spinner"></span> Loading…</td></tr>'
         : '<tr><td colspan="4">No backups in Proton Drive</td></tr>';
@@ -388,6 +410,31 @@ function sortValue(b) {
   if (sortKey === 'size') return Number(b.size) || 0;
   return String(b.name || '').toLowerCase();
 }
+// Page size is remembered per browser, like the theme.
+var PAGE_SIZE_KEY = 'pdbPageSize';
+var pageSize = 10, page = 0; // pageSize 0 = all
+try {
+  var savedSize = localStorage.getItem(PAGE_SIZE_KEY);
+  if (/^(0|10|20|30)$/.test(savedSize)) pageSize = Number(savedSize);
+} catch (e) { /* no storage: the default */ }
+function renderPager(total) {
+  var pages = pageSize ? Math.ceil(total / pageSize) : 1;
+  page = Math.max(0, Math.min(page, pages - 1)); // the last page may be gone after a delete
+  document.getElementById('pager').style.display = total > 10 ? 'flex' : 'none';
+  document.getElementById('pageSize').value = String(pageSize);
+  var first = page * pageSize;
+  document.getElementById('pageInfo').textContent = (first + 1) + '–' + (pageSize ? Math.min(first + pageSize, total) : total) + ' of ' + total;
+  document.getElementById('pagePrev').disabled = page === 0;
+  document.getElementById('pageNext').disabled = page >= pages - 1;
+}
+document.getElementById('pageSize').onchange = function(){
+  pageSize = Number(this.value);
+  page = 0;
+  try { localStorage.setItem(PAGE_SIZE_KEY, this.value); } catch (e) { /* not remembered */ }
+  renderRows();
+};
+document.getElementById('pagePrev').onclick = function(){ page--; renderRows(); };
+document.getElementById('pageNext').onclick = function(){ page++; renderRows(); };
 function renderRows() {
   document.querySelectorAll('th[data-sort]').forEach(function(th){
     th.dataset.arrow = th.dataset.sort === sortKey ? (sortDir < 0 ? ' ▼' : ' ▲') : '';
@@ -396,6 +443,8 @@ function renderRows() {
     var x = sortValue(a), y = sortValue(b);
     return (x < y ? -1 : x > y ? 1 : 0) * sortDir;
   });
+  renderPager(rows.length);
+  if (pageSize) rows = rows.slice(page * pageSize, (page + 1) * pageSize);
   var tbody = document.getElementById('backupRows');
   tbody.innerHTML = rows.map(function(b){
       return '<tr><td>' + esc(b.date ? new Date(b.date).toLocaleString() : '') + '</td>' +
@@ -415,6 +464,7 @@ document.querySelectorAll('th[data-sort]').forEach(function(th){
   th.onclick = function(){
     if (sortKey === th.dataset.sort) sortDir = -sortDir;
     else { sortKey = th.dataset.sort; sortDir = sortKey === 'name' ? 1 : -1; }
+    page = 0;
     if (lastBackups.length) renderRows();
   };
 });

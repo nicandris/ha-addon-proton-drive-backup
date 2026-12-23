@@ -206,6 +206,7 @@ Click **Open Web UI** (the ingress panel, also available in the sidebar as
   straight away and the status card shows the current step ("Restoring … downloading
   from Proton Drive", then "Home Assistant is restoring…"), so a multi-GB restore
   never looks idle. A restore and a sync can never run at the same time.
+- The list shows 10 backups per page; choose 20, 30 or all below it.
 - **Delete** — remove a backup from Proton Drive (moves it to the Drive trash, or deletes it for good with `permanently_delete`).
 - Change the **log level** — applied at once and saved as the `log_level` option.
 

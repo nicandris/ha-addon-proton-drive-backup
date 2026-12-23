@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0.2
+
+### Added
+
+- **The *Proton backups* list has pages.** It shows 10 backups at a time; choose
+  10, 20, 30 or all below the list. Your choice is remembered in that browser.
+
+### Fixed
+
+- The list is readable on a phone: names, dates and buttons no longer break in
+  the middle of a word.
+
 ## 0.6.0.1
 
 ### Added
