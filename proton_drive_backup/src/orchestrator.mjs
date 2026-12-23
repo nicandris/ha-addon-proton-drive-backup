@@ -252,6 +252,11 @@ function tmpDir() {
     return process.env.STAGING_DIR || join(tmpdir(), 'proton-drive-backup');
 }
 
+/** Where a restore downloads to (one at a time: `exclusively`). */
+function restoreDir() {
+    return join(tmpDir(), 'restore');
+}
+
 function fmtBytes(n) {
     if (!Number.isFinite(n)) return String(n);
     const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -274,6 +279,7 @@ function fmtBytes(n) {
 export async function cleanStagingDir() {
     const dir = tmpDir();
     await mkdir(dir, { recursive: true }).catch(() => {});
+    await rm(restoreDir(), { recursive: true, force: true }).catch(() => {}); // an interrupted restore
     let names = [];
     try {
         names = await readdir(dir);
@@ -325,12 +331,13 @@ export function isNotFoundError(err) {
  * but keep the check as defence in depth), and it is interpolated into both a Drive path and a local staging path. A
  * `../../…` payload escaped the Drive folder AND the staging dir — and the
  * restore `finally` `rm()` ran even on failure, i.e. arbitrary file deletion in
- * the container. Only a bare `*.tar` filename is accepted.
+ * the container. Only a bare `*.tar` filename is accepted. A `\` is an ordinary
+ * character here (Linux, and the CLI's paths): uploads before 0.5.3.5 kept it.
  */
 export function isValidRemoteName(name) {
     if (typeof name !== 'string') return false;
     if (name.length === 0 || name.length > 255) return false;
-    if (name.includes('/') || name.includes('\\')) return false;
+    if (name.includes('/')) return false;
     if (/[\x00-\x1f\x7f]/.test(name)) return false; // control chars incl. NUL
     if (name === '.' || name === '..') return false;
     if (basename(name) !== name) return false;
@@ -390,12 +397,12 @@ export function isAutomaticBackup(name, prefix) {
 }
 
 /**
- * Sanitise an HA backup name for use in a remote filename: replace `/` and any
+ * Sanitise an HA backup name for use in a remote filename: replace `/`, `\` and any
  * control chars with `_`, collapse whitespace, and trim.
  */
 export function sanitizeName(name) {
     return String(name ?? '')
-        .replace(/[/\x00-\x1f\x7f]/g, '_') // slash + control chars
+        .replace(/[/\\\x00-\x1f\x7f]/g, '_') // slashes + control chars
         .replace(/\s+/g, ' ')
         .trim();
 }
@@ -409,7 +416,12 @@ export function remoteNameFor(backup) {
     // to produce a leading-space filename like " (abc123).tar". The slug is the
     // part that matters, but the name must not be empty.
     const name = sanitizeName(backup?.name) || 'Unnamed backup';
-    return `${name} (${backup?.slug}).tar`;
+    // The archive is staged under this name and filesystems stop at 255 BYTES:
+    // a longer one failed with ENAMETOOLONG on every sync.
+    const suffix = ` (${backup?.slug}).tar`;
+    const chars = Array.from(name);
+    while (chars.length && Buffer.byteLength(chars.join('') + suffix) > 255) chars.pop();
+    return `${chars.join('')}${suffix}`;
 }
 
 /**
@@ -605,7 +617,8 @@ export function withResolvedDates(entries, haBackups, known = {}) {
  * The Proton entries retention may count and prune: dates resolved, and copies
  * that FAIL verification left out — against their HA backup, or against the
  * size remembered for a backup that has since left HA. Counted, a broken copy
- * took a keep slot and the oldest GOOD copy was pruned instead. Pure.
+ * took a keep slot and the oldest GOOD copy was pruned instead. So did a broken
+ * copy next to its good re-upload under another name: one entry per slug. Pure.
  */
 export function retentionEntries(remoteEntries, haBackups, known = {}) {
     const haSlugs = new Set((haBackups || []).filter((b) => b?.slug).map((b) => b.slug));
@@ -618,9 +631,10 @@ export function retentionEntries(remoteEntries, haBackups, known = {}) {
     ];
     const checkable = new Set(references.map((b) => b?.slug));
     const verified = mirroredSlugs(references, remoteEntries);
+    const best = remoteEntriesBySlug(remoteEntries);
     const countable = (remoteEntries || []).filter((e) => {
         const slug = slugFromRemoteName(e?.name);
-        return !checkable.has(slug) || verified.has(slug);
+        return !checkable.has(slug) || (verified.has(slug) && best.get(slug) === e);
     });
     const resolved = withResolvedDates(countable, haBackups, known);
     const unknown = resolved.filter((e) => !e.date && isOurRemoteFile(e.name, knownSlugsOf(haBackups, known)));
@@ -1219,8 +1233,6 @@ export async function restoreToHA(remoteName) {
 async function restore(remoteName) {
     const { backupPassword } = cfg();
     console.debug(`[orchestrator] restoreToHA: remoteName="${remoteName}"`);
-    // CLI downloads INTO a folder, keeping the remote filename.
-    let tmpPath = null;
     try {
         state.lastError = null;
         setActivity(`Restoring ${remoteName}: checking connection…`);
@@ -1228,19 +1240,22 @@ async function restore(remoteName) {
         if (!connected) throw new Error('Not connected to Proton Drive — sign in from the Web UI.');
 
         const folder = await remoteFolder();
-        await mkdir(tmpDir(), { recursive: true });
-        tmpPath = join(tmpDir(), remoteName);
-        // A leftover file of the same name would otherwise be what gets restored
-        // if the download doesn't (over)write it.
-        await rm(tmpPath, { force: true });
+        // A folder of its own, emptied first: a leftover must not be what gets
+        // restored, and the CLI saves `: < > " | ? * \` as `_`, so the local
+        // filename is whatever turns up here, not remoteName.
+        const dir = restoreDir();
+        await rm(dir, { recursive: true, force: true });
+        await mkdir(dir, { recursive: true });
 
         console.log(`[orchestrator] Restoring Proton backup "${remoteName}"`);
         setActivity(`Restoring ${remoteName}: downloading from Proton Drive…`);
         console.debug('[orchestrator] restoreToHA: downloading from Drive...');
-        await cli.downloadPath(`${folder}/${remoteName}`, tmpDir());
+        await cli.downloadPath(`${folder}/${remoteName}`, dir);
+        const [file] = await readdir(dir);
+        if (!file) throw new Error('Proton Drive reported success but downloaded nothing.');
         setActivity(`Restoring ${remoteName}: uploading to Home Assistant…`);
         console.debug('[orchestrator] restoreToHA: uploading to Supervisor...');
-        const slug = await supervisor.uploadBackup(tmpPath);
+        const slug = await supervisor.uploadBackup(join(dir, file));
         setActivity(`Restoring ${remoteName}: Home Assistant is restoring…`);
         console.debug(`[orchestrator] restoreToHA: starting HA restore for slug=${slug}...`);
         await supervisor.restoreBackup(slug, backupPassword);
@@ -1250,6 +1265,6 @@ async function restore(remoteName) {
         recordError(`Restore of "${remoteName}" failed: ${describeError(err)}`);
         throw err;
     } finally {
-        if (tmpPath) await rm(tmpPath, { force: true }).catch(() => {});
+        await rm(restoreDir(), { recursive: true, force: true }).catch(() => {});
     }
 }
