@@ -115,7 +115,7 @@ async function buildSnapshot() {
             backupsError = err.message;
         }
     }
-    const stats = await buildStats(backups);
+    const stats = await buildStats(backups.filter((b) => !b.incomplete));
     return { at: Date.now(), connected, backups, backupsError, stats };
 }
 

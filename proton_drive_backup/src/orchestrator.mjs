@@ -919,9 +919,15 @@ export function getStatus() {
     };
 }
 
+/** The filename Home Assistant gives an archive in the backup location. */
+const HA_ARCHIVE_RE = /_\d{4}-\d\d-\d\d_\d\d\.\d\d_\d{8}\.tar$/;
+
 /**
- * List the mirrored backups currently in Proton Drive (for the UI). Returns
- * [{ name, size?, date? }] where `name` is the remote filename (the id used by
+ * List the mirrored backups currently in Proton Drive (for the UI), plus
+ * archives from the backup location without their metadata (`incomplete`): the
+ * add-on stopped between the two uploads, so HA doesn't list them. Shown rather
+ * than deleted, because HA's `webdav.upload_file` action can put one there on
+ * purpose. Returns [{ name, size?, date?, incomplete? }] where `name` is the remote filename (the id used by
  * restore/delete) and `date` comes from the Proton entry. Returns [] if not
  * connected or the folder is empty.
  */
@@ -930,9 +936,11 @@ export async function listProtonBackups() {
     // Lenient list: this is display only, so an unreadable folder showing as
     // empty is harmless (the sync path uses cli.listStrict instead).
     const entries = await cli.list(folder);
+    const names = new Set(entries.map((e) => e.name));
+    const incomplete = (name) => HA_ARCHIVE_RE.test(name) && !names.has(name.replace(/\.tar$/, '.metadata.json'));
     return entries
-        .filter((e) => isOurRemoteFile(e.name))
-        .map((e) => ({ name: e.name, size: e.size, date: e.date }));
+        .filter((e) => isOurRemoteFile(e.name) || incomplete(e.name))
+        .map((e) => ({ name: e.name, size: e.size, date: e.date, ...(incomplete(e.name) && { incomplete: true }) }));
 }
 
 /**

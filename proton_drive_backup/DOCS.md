@@ -80,6 +80,9 @@ after that, the app raises a notification. It checks on boot and every
   longer get cleaned up automatically.
 - `drive_folder` and `permanently_delete` still apply. If you change
   `drive_folder`, Home Assistant no longer sees the backups in the old folder.
+- If this app stops exactly between storing an archive and its details, Home
+  Assistant reports that backup as failed and doesn't list it. The archive then shows
+  in this app's panel as interrupted, where you can delete it.
 - Each transfer needs free disk space for one full copy of the backup, on top of
   what Home Assistant itself needs.
 - Turn on encryption for the location in Home Assistant's backup settings if you
@@ -253,6 +256,11 @@ app asks for access to the Home Assistant API.)
   left out of Home Assistant backups since 0.5.0). This is how HA app storage works generally; be aware
   of it.
 
+- **`backup_password` is stored in plain text** by Home Assistant's Supervisor, as
+  every app option is, because the app needs the password itself to encrypt and
+  decrypt. It is also inside Home Assistant backups that include this app, so encrypt
+  those. The app never logs it, shows it or passes it to the Proton CLI. If you use
+  only the backup location, leave it empty.
 - **Home Assistant stores the backup location's password** in its own configuration,
   in plain text, as it does for every integration. It is therefore also in Home
   Assistant backups. It gives access to the backups in `drive_folder` through this

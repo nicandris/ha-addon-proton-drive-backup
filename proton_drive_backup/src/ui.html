@@ -250,7 +250,7 @@ async function refresh() {
       '<p class="hint">' + (!loc
         ? 'Optional: let Home Assistant store its backups in Proton Drive directly and manage them itself, under Settings → System → Backups.'
         : loc.active
-          ? 'Home Assistant stores, keeps and restores its backups in Proton Drive itself, under Settings → System → Backups. The list below shows only older copies made by this app; delete them when you no longer need them. The keep-counts and the name prefix in the settings do nothing now.'
+          ? 'Home Assistant stores, keeps and restores its backups in Proton Drive itself, under Settings → System → Backups. The list below shows only older copies made by this app and interrupted uploads; delete them when you no longer need them. The keep-counts and the name prefix in the settings do nothing now.'
           : 'Waiting for the first automatic backup from Home Assistant. Add the WebDAV integration with these details, then turn it on as a location under Settings → System → Backups. Until one arrives, this app keeps syncing as before.') + '</p>' +
       (loc
         ? '<div class="row"><span>URL</span><span>' + esc(loc.url || 'http://<hostname of this app>:' + loc.port) + '</span></div>' +
@@ -387,7 +387,7 @@ function renderRows() {
   var tbody = document.getElementById('backupRows');
   tbody.innerHTML = rows.map(function(b){
       return '<tr><td>' + esc(b.date ? new Date(b.date).toLocaleString() : '') + '</td>' +
-        '<td>' + esc(b.name || '') + '</td>' +
+        '<td>' + esc(b.name || '') + (b.incomplete ? '<br><em style="opacity:.7">Upload was interrupted: not listed in Home Assistant</em>' : '') + '</td>' +
         '<td>' + esc(fmtSize(b.size)) + '</td>' +
         '<td class="actions">' +
           '<button class="restore" data-name="' + encodeURIComponent(b.name) + '">Restore</button>' +

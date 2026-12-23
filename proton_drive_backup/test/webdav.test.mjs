@@ -175,6 +175,15 @@ test('a delete HA gave up on does not run later', async () => {
     assert.equal((await dav('GET', '/a.tar')).status, 200);
 });
 
+test('an archive left without metadata shows up in the panel, and can be deleted there', async () => {
+    const orphan = 'Automatic_backup_2026.12.3_2026-12-23_14.57_24219353.tar';
+    const whole = 'Automatic_backup_2026.12.3_2026-12-24_14.57_24219353';
+    for (const n of [orphan, `${whole}.tar`, `${whole}.metadata.json`, 'my photos.tar']) writeFileSync(join(folder, n), 'x');
+    assert.deepEqual((await o.listProtonBackups()).map((b) => [b.name, b.incomplete]), [[orphan, true]]);
+    await o.deleteProtonBackup(orphan);
+    assert.ok(!readdirSync(folder).includes(orphan));
+});
+
 test('metadata whose archive is gone is not listed', async () => {
     writeFileSync(join(folder, 'half.metadata.json'), AUTO);
     assert.deepEqual(await hrefs(), []);

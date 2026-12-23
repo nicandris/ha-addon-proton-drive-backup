@@ -563,8 +563,9 @@ folder (`drive_folder`). `MKCOL` is a 405, so the integration's backup path must
 - **HA may give up on any request.** An archive whose sender has left is trashed (HA
   recorded a failure and would never show it), but its *metadata* is stored regardless,
   or the archive would be orphaned. An abandoned `DELETE` is dropped. Metadata without an
-  archive is not listed. Known gap: a restart between the two uploads leaves an archive
-  that neither HA nor the panel lists.
+  archive is not listed. After a restart between the two uploads the archive is listed
+  in the panel as `incomplete` (`listProtonBackups`); never delete those automatically,
+  HA's `webdav.upload_file` action can put one there on purpose.
 - **`DELETE` of a missing file is 204**, after a fresh listing. HA deletes the archive,
   then the metadata, and stops at the first error; a 404 would leave a half-deleted
   backup in its list for good.
