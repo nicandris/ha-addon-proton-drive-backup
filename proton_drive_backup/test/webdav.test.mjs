@@ -154,6 +154,18 @@ test('an upload whose sender left while it waited for its turn is skipped', asyn
     assert.deepEqual(readdirSync(folder), []);
 });
 
+test('after a change of drive_folder only the new folder is listed', async () => {
+    await hrefs();
+    await dav('PUT', '/old.tar', { body: 'x' });
+    process.env.DRIVE_FOLDER = 'Elsewhere';
+    try {
+        assert.deepEqual(await hrefs(), []);
+    } finally {
+        delete process.env.DRIVE_FOLDER;
+    }
+    assert.deepEqual(await hrefs(), ['/old.tar']);
+});
+
 test('a failed listing is an error, never an empty list', async () => {
     writeFileSync(join(store, 'fail-list'), '');
     assert.equal((await dav('PROPFIND', '/', { headers: { Depth: '1' } })).status, 502);

@@ -151,6 +151,8 @@ async function syncMetadata(folder, files) {
 
 async function refresh() {
     const folder = await orchestrator.remoteFolder();
+    // Changes made in another `drive_folder` say nothing about this one.
+    if (listing && listing.folder !== folder) resetCache();
     // STRICT: a failed listing read as "empty" would tell HA its backups are gone.
     const entries = await cli.listStrict(folder);
     const files = applyRecent(new Map(entries
@@ -185,7 +187,7 @@ async function files() {
     }
 }
 
-/** For tests: forget everything remembered in memory. */
+/** Forget everything remembered in memory. */
 export function resetCache() {
     listing = null;
     recent.clear();
