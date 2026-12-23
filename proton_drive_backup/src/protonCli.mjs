@@ -149,12 +149,13 @@ function childEnv() {
  * Run the CLI with the given argv. Never rejects on a nonzero exit code.
  *
  * @param {string[]} args - CLI arguments (no binary name).
- * @param {{timeoutMs?:number, stallMs?:number, cwd?:string}} [opts] -
- *   timeoutMs<=0 disables the wall-clock timeout; stallMs>0 also kills the child
+ * @param {{timeoutMs?:number, stallMs?:number, cwd?:string, fullStdout?:boolean}} [opts] -
+ *   fullStdout keeps ALL of stdout (a JSON listing cut in the middle cannot be
+ *   parsed); timeoutMs<=0 disables the wall-clock timeout; stallMs>0 also kills the child
  *   after that long without progress (output, or I/O bytes on Linux).
  * @returns {Promise<{code:number, stdout:string, stderr:string}>}
  */
-export function run(args, { timeoutMs = 120000, stallMs = 0, cwd } = {}) {
+export function run(args, { timeoutMs = 120000, stallMs = 0, cwd, fullStdout = false } = {}) {
     return new Promise((resolve, reject) => {
         console.debug(`[protonCli] run: ${BIN} ${args.join(' ')}`);
         const child = spawn(BIN, args, {
@@ -195,8 +196,12 @@ export function run(args, { timeoutMs = 120000, stallMs = 0, cwd } = {}) {
             if (stallTimer) clearInterval(stallTimer);
         };
 
-        child.stdout.on('data', (d) => { lastProgress = Date.now(); stdout = capped(stdout, d.toString()); });
-        child.stderr.on('data', (d) => { lastProgress = Date.now(); stderr = capped(stderr, d.toString()); });
+        // Decode across chunk boundaries: a split multi-byte character in a
+        // backup name would otherwise come out as U+FFFD.
+        child.stdout.setEncoding('utf8');
+        child.stderr.setEncoding('utf8');
+        child.stdout.on('data', (d) => { lastProgress = Date.now(); stdout = fullStdout ? stdout + d : capped(stdout, d); });
+        child.stderr.on('data', (d) => { lastProgress = Date.now(); stderr = capped(stderr, d); });
 
         child.on('error', (err) => {
             stopTimers();
@@ -214,6 +219,8 @@ export function run(args, { timeoutMs = 120000, stallMs = 0, cwd } = {}) {
             else if (signal) stderr += `\n[protonCli] killed by ${signal}`
                 + (signal === 'SIGKILL' ? ' — most likely the out-of-memory killer, not a Proton error' : '');
             console.debug(`[protonCli] exit ${exitCode} (${BIN} ${args[0] || ''} ${args[1] || ''})`);
+            // A failed run's output only feeds error text: cap it after all.
+            if (fullStdout && exitCode !== 0) stdout = capped(stdout, '');
             resolve({ code: exitCode, stdout, stderr });
         });
     });
@@ -389,7 +396,7 @@ export async function list(remotePath, { strict = false } = {}) {
         console.warn(`[protonCli] list "${remotePath}": ${why} — returning []`);
         return [];
     };
-    const res = await run(['filesystem', 'list', remotePath, '-j']);
+    const res = await run(['filesystem', 'list', remotePath, '-j'], { fullStdout: true });
     if (res.code !== 0) {
         return fail(`exit ${res.code}: ${errText(res)}`);
     }

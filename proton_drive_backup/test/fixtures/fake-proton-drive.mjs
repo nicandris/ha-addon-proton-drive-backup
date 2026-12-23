@@ -42,8 +42,13 @@ if (a[0] === 'filesystem') {
             if (env.FAKE_LIST_STDOUT) out(env.FAKE_LIST_STDOUT);
             process.exit(c);
         }
-        out(env.FAKE_LIST_JSON ?? '[]');
-        process.exit(0);
+        // A listing too big for one pipe buffer (or an env var).
+        const many = code('FAKE_LIST_COUNT', 0);
+        const json = many
+            ? JSON.stringify(Array.from({ length: many }, (_, i) => ({ name: `Αντίγραφο ${i}.tar`, pad: 'x'.repeat(1000) })))
+            : env.FAKE_LIST_JSON ?? '[]';
+        process.stdout.write(json + '\n', () => process.exit(0));
+        await new Promise(() => {});
     }
     if (sub === 'create-folder') {
         const c = code('FAKE_CREATE_CODE', 0);

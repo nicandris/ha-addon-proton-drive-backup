@@ -209,6 +209,14 @@ test('list() drops entries whose name is not a string', async () => {
     assert.deepEqual(r.map((e) => e.name), ['ok.tar']);
 });
 
+test('listStrict() reads a listing bigger than the output cap, names intact', async () => {
+    clearFake();
+    process.env.FAKE_LIST_COUNT = '600'; // ~600 KB, like a large folder or a full /trash
+    const entries = await cli.listStrict('/my-files/x');
+    assert.equal(entries.length, 600);
+    assert.ok(entries.every((e, i) => e.name === `Αντίγραφο ${i}.tar`));
+});
+
 test('list() returns [] on invalid JSON', async () => {
     clearFake();
     process.env.FAKE_LIST_JSON = 'not json at all {';
