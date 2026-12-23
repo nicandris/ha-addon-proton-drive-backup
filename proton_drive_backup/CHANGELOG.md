@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.3.5
+
+### Fixed
+
+- **Syncing no longer fails when there is a lot to list in Proton Drive.** With
+  many backups in the folder, or with *permanently delete* on and a full Drive
+  trash, the list of files was cut off half-way and every sync or clean-up
+  failed with *"JSON parse failed"*.
+- **Backups with a backslash or a very long name now work.** A backslash made
+  *Restore* and *Delete* refuse the backup; a very long name (easy with non-Latin
+  text) made its upload fail on every sync.
+
 ## 0.5.3.4
 
 ### Changed
