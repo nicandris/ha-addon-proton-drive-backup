@@ -505,7 +505,7 @@ export async function uploadFile(localPath, remoteParent, {
  * `TRANSFER_STALL_MS` without progress. Throws with stderr on a nonzero exit or
  * timeout.
  *
- * @param {string} remotePath
+ * @param {string|string[]} remotePath - one path, or several for one CLI call.
  * @param {string} localFolder
  * @param {{timeoutMs?:number, stallMs?:number}} [opts]
  */
@@ -513,7 +513,7 @@ export async function downloadPath(remotePath, localFolder, {
     timeoutMs = TRANSFER_CEILING_MS, stallMs = TRANSFER_STALL_MS,
 } = {}) {
     const res = await run(
-        ['filesystem', 'download', remotePath, localFolder],
+        ['filesystem', 'download', ...[remotePath].flat(), localFolder],
         { timeoutMs, stallMs },
     );
     if (res.code !== 0) {

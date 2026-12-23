@@ -10,18 +10,21 @@ are `README.md` (repo root) and `proton_drive_backup/{README,DOCS,CHANGELOG}.md`
 
 A **Home Assistant app** (the term HA uses since 2026.2; technically still an
 "add-on") that **mirrors Home Assistant's own backups to Proton Drive** (like the
-Google Drive backup add-on). It does **not** create backups — it uploads whatever
-backups already exist in HA (automatic + manual). It is a single self-contained
+Google Drive backup add-on). It uploads whatever backups already exist in HA
+(automatic + manual) and creates one only when the panel's **Create backup** is
+pressed. Optionally it is a **backup location** for HA instead (`webdav.mjs`, §8a):
+HA then manages the Proton copies and the mirror stands down. It is a single self-contained
 Node.js process shipped as a Docker container the HA Supervisor runs. It talks
 to:
 
 - the **Supervisor backup API** (to list/download/upload/restore/delete Home
-  Assistant backups — it never *creates* them), and
+  Assistant backups, and create one on demand), and
 - **Proton Drive** via Proton's official first-party
   [`proton-drive`](https://proton.me/support/proton-drive-cli) CLI (MIT-licensed),
   which the app shells out to for every Drive operation **and** for sign-in.
 
-There is **no companion Python integration**. An earlier design used a Python
+There is **no companion Python integration**; the backup location uses HA's
+built-in WebDAV integration instead. An earlier design used a Python
 custom integration driving a Node subprocess; it was removed because Node can't
 run inside HA Core's Python container. An app ships its own container, so Node
 (and the bundled CLI binary) are available — hence the standalone-app
@@ -57,6 +60,7 @@ ha-addon-proton-drive-backup/        ← the app *repository* (added to HA)
       orchestrator.mjs
       supervisor.mjs
       ingress.mjs
+      webdav.mjs                     ← backup location for HA's WebDAV integration
       ui.html                        ← the Web UI page (HTML + inline script)
       logger.mjs
     test/                            ← node:test tests
@@ -67,7 +71,9 @@ ha-addon-proton-drive-backup/        ← the app *repository* (added to HA)
       ingressApi.test.mjs            ← the JSON API over real HTTP
       ingressPage.test.mjs           ← the page's script parses; backup_exclude works
       logger.test.mjs                ← config.yaml <-> log-level contract
-      fixtures/fake-proton-drive.mjs
+      webdav.test.mjs                ← the backup location over real HTTP
+      fixtures/fake-proton-drive.mjs ← plays back canned CLI answers
+      fixtures/fake-drive-store.mjs  ← a CLI that really stores files
 ```
 
 The repo is an **app repository** (can host multiple apps); each app is a
@@ -88,6 +94,7 @@ subfolder whose name is the slug. That is why the repo name and the
   │                      │   │ orchestrator.mjs (sync+retention)│   │
   │                      │   │   └─ protonCli.mjs ──────────────┼───┼──► proton-drive CLI
   │                      │   │ ingress.mjs (web UI + JSON API)  │   │     ──► Proton Drive
+  │  HA WebDAV   ───────►│   │ webdav.mjs (backup location)     │   │
   │  HA ingress  ───────►│   │ main.mjs (boot, scheduler)       │   │
   │  (auth'd UI)         │   │ logger.mjs (runtime log level)   │   │
   │                      └─────────────────────────────────────┘   │
@@ -95,6 +102,8 @@ subfolder whose name is the slug. That is why the repo name and the
   │                           proton-drive-cli/  (CLI session —     │
   │                             excluded from HA backups)           │
   │                           backup-dates.json  (slug → date,size) │
+  │                           location.json  (password hash, active) │
+  │                           webdav-metadata/  (cache)              │
   │                         staging (temp .tar) — OUTSIDE /data:     │
   │                           $STAGING_DIR, else the container tmp   │
   └───────────────────────────────────────────────────────────────┘
@@ -178,6 +187,7 @@ the HA backup's date (see step 3), since the names aren't timestamp-sortable.
 | `orchestrator.mjs` | `runSync`, `createBackupNow`, `restoreToHA`, `deleteProtonBackup`, `listProtonBackups`, `pruneHALocalNow` (manual HA clean-up), `scheduleNextSync`, `applySettings`, `ensureSession`, `getStatus`/`setActivity` live-status state, and the **pure decision functions** (§6). Resilient: per-backup errors are caught into `state.lastError`; `runSync` never throws out. Every operation runs under one lock (`exclusively`); staging is outside `/data`; a download `404` is skipped (`isNotFoundError`). `describeError` surfaces `err.cause`. |
 | `supervisor.mjs` | HA Supervisor backup API client (`http://supervisor`, `SUPERVISOR_TOKEN`). §7. |
 | `ingress.mjs` | `node:http` server: serves `ui.html` + the JSON API, to HA's ingress proxy only. §8. |
+| `webdav.mjs` | The optional backup location: a minimal WebDAV server on port 8098. §8a. |
 | `logger.mjs` | Patches `console.{log,debug,warn,error}` once on import to add ISO timestamps and level filtering (`error`/`warning`/`info`/`debug`). HA's extra `config.yaml` levels are aliased (`trace`→debug, `notice`→info, `fatal`→error). **`setLogLevel` never throws** (unknown → warning + `info`) since it runs at boot; `setLogLevelStrict` throws and is used only by `POST /api/log-level` (→ 400; that route also saves the level as the `log_level` option). `logLevels()` feeds the UI dropdown; `test/logger.test.mjs` asserts the `config.yaml` contract. |
 
 ---
@@ -264,8 +274,9 @@ The CLI signals errors via **exit code (1) + plain-text stderr even with
   failure. Default strategy `replace`. (The upload derives the remote name from
   the local basename, so the orchestrator stages the temp file under its final
   `<name> (<slug>).tar`.)
-- `downloadPath(remotePath, localFolder)` — `filesystem download` into a folder
-  (keeps the remote filename), same stall timeout; throws on failure.
+- `downloadPath(remotePath, localFolder)` — `filesystem download` of one path, or
+  an array of them in one CLI call, into a folder (keeps the remote filename, except
+  that `: < > " | ? * \` become `_`), same stall timeout; throws on failure.
 - `trash(remotePath)` — `filesystem trash`; throws on failure.
 - `trashedUids(name)` / `deleteFromTrash(name, {keep})` — the trash is flat, so
   same-named nodes are addressed by UID. `removeRemote` records the UIDs already
@@ -298,6 +309,7 @@ reports `needsLogin` and the UI drives `auth login`.
   `pruneHALocalNow` — overlapping runs race on retention, re-upload the same
   backup or stage into the same tmp dir. A taken lock throws an error with
   `busy: true` (the routes answer 409); `runSync`/`createBackupNow` just skip.
+  `whenIdle(fn)` waits for the lock instead (the WebDAV server).
 - **Staging outside `/data`.** `tmpDir()` returns `process.env.STAGING_DIR` or
   `join(os.tmpdir(), 'proton-drive-backup')` — deliberately **not** under
   `/data`. HA full-backups include the add-on's `/data` volume, so a temp `.tar`
@@ -519,6 +531,39 @@ spinner + the `activity` step) and a progress bar (determinate from `progress`,
 else indeterminate) whenever `syncing` is true; "Sync now" is disabled and
 relabelled "Syncing…" while a sync runs. Dark mode is via `prefers-color-scheme`.
 
+- `POST /api/location/create` — set the backup location up, or replace its password.
+  Returns `{ok, password}`, the only time the password leaves the process.
+- `POST /api/location/remove` — turn it off. Deletes nothing in Proton.
+
+While the location is active, `create-backup`, `sync-now` and `prune-ha` answer 409.
+
+---
+
+## 8a. Backup location (`webdav.mjs`)
+
+HA's built-in WebDAV integration (`aiowebdav2`) is the client; this serves just what it
+uses: `PROPFIND`, `GET`, `PUT`, `DELETE` of `*.tar` / `*.metadata.json` in one flat
+folder (`drive_folder`). `MKCOL` is a 405, so the integration's backup path must be `/`.
+
+- **State** is `/data/location.json` = `{passwordHash, active}`, owned by the
+  orchestrator. The password is 24 random bytes, so an unsalted SHA-256 is enough; do
+  not reuse this for a password a person picks. An unreadable file means off.
+- **`active`** is set by the first metadata upload whose archive is there too. From then
+  on `runSync` does only the session check, and `createBackupNow`/`pruneHALocalNow`
+  refuse. Until then the mirror runs, so there is never a gap without offsite copies.
+- **HA's timeouts shape the rest.** Archive transfers get 12 h, everything else 30 s.
+  Listings are cached for 5 min and served from memory while a transfer holds the lock;
+  metadata is cached in `/data/webdav-metadata` and missing files are fetched in ONE CLI
+  call. Our own changes outrank a listing for 2 min, as Proton can lag behind.
+- **Never report what isn't true.** A `PUT` is answered after Proton has the file. A
+  cut-off upload is never sent on, and an archive whose sender has left is trashed: HA
+  recorded a failure and would never show it. A failed listing is an error, not empty.
+- **`DELETE` of a missing file is 204.** HA deletes the archive, then the metadata, and
+  stops at the first error; a 404 would leave a half-deleted backup in its list for good.
+- **Names** come from HA's backup name; `fileNameFor` maps every character the CLI treats
+  specially to `_`.
+- No `ports:` in `config.yaml`: reachable on the hassio network only.
+
 ---
 
 ## 9. Build & tests
@@ -558,6 +603,9 @@ the sync/prune/restore/lock/scheduling flows (with `mock.timers`):
   page's script compiles (`vm.Script`), the palette rules, and that
   `backup_exclude` really matches the Supervisor's path (a `PurePath.match`
   port).
+
+- `test/webdav.test.mjs` — the backup location over real HTTP with
+  `fake-drive-store.mjs`, a CLI stand-in that really stores files (`FAKE_STORE`).
 
 Manual smoke test (no real Proton calls — `isConnected()` fails fast, sync skips):
 
@@ -614,10 +662,10 @@ means HA won't show an update — the user must uninstall/reinstall or use
 ### Deploy
 `Dockerfile`: `FROM ghcr.io/home-assistant/base:3.24@sha256:…` (pinned by digest; explicit — the
 `BUILD_FROM` arg is no longer auto-provided by recent Supervisor versions),
-the `node` binary copied from the official `node:24.x-alpine3.24` image (pinned by
+the `node` binary copied from the official `node:26.x-alpine3.24` image (pinned by
 digest; since 0.5.1 — Alpine's `nodejs` package lagged the 2026-10-21 Node security
 release; keep the image's Alpine release equal to the base's so the musl binary
-matches, and keep the major at 24, which the suite is verified on) plus the
+matches, and keep the major at 26, which the suite is verified on) plus the
 `libstdc++`/`libgcc` it links, then **download the pinned `proton-drive` binary** for the
 `BUILD_ARCH` (`amd64` → `linux-x64-musl`, `aarch64` → `linux-arm64-musl`) and
 verify it with `sha512sum -c` against **Proton's published** SHA-512 from
@@ -662,8 +710,9 @@ Push is over HTTPS to `github.com/nicandris/ha-addon-proton-drive-backup`.
   session cleanly in a very long-lived container isn't yet verified. If the
   session expires, the user re-runs **Connect** (`auth login`).
 - **Failure detection must stay exit-code-based**, never JSON (§5).
-- **The app never creates backups** (mirror model, 0.3.0). `runSync` only uploads
-  existing HA backups and prunes Proton; make backups in Home Assistant itself.
+- **The app never creates backups by itself** (mirror model, 0.3.0). `runSync` only
+  uploads existing HA backups and prunes Proton; only the **Create backup** button
+  makes one.
   `BACKUP_INTERVAL_HOURS` is just how often to *check* for new ones to upload.
 - **HA-local deletion is manual and safety-gated.** Only `pruneHALocalNow` (the
   "Clean up local backups" button) deletes local backups, and only ones already

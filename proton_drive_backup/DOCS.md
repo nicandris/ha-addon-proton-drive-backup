@@ -46,6 +46,55 @@ plus size. The `(slug)` suffix is the Home Assistant backup's stable, unique id 
 it drives deduplication (a backup already in Proton, with a matching size, is
 never re-uploaded) and lets restore map a Proton file back to a backup.
 
+## Use Proton Drive as a backup location
+
+Optional. Instead of this app copying your backups, Home Assistant can store them
+in Proton Drive itself. Proton Drive is then a location under **Settings → System →
+Backups**: you choose there what goes to it and how long it is kept, and restore
+or delete from there. It works through Home Assistant's built-in **WebDAV**
+integration; this app translates between that and Proton Drive, so it has to stay
+installed, running and connected.
+
+1. In this app's panel, on the **Backup location** card, press **Set up**. Copy the
+   password: it is shown once.
+2. Go to **Settings → Devices & services → Add integration → WebDAV**. Enter the
+   URL, username and password from the card. Leave the backup path at `/`.
+3. Go to **Settings → System → Backups**, open the backup settings and turn the new
+   location (`proton@…`) on. Set how many backups to keep there. You can rename it
+   under Devices & services.
+4. Make a backup. Once it has arrived, the card says Home Assistant is in charge.
+
+**What changes.** Two parties deciding what belongs in Proton would undo each
+other's work, so this app's own sync, its keep-counts, **Create backup**, **Sync
+now** and **Clean up local backups** stop. That happens only after the first
+backup has really arrived; until then the app keeps syncing as before.
+
+- Only backups for which this location is selected go to Proton. A backup you make
+  with only the local location stays local.
+- Copies the app made earlier stay in Proton. They are listed in the app's panel
+  (not in Home Assistant's list), where you can restore or delete them. They no
+  longer get cleaned up automatically.
+- `drive_folder` and `permanently_delete` still apply. If you change
+  `drive_folder`, Home Assistant no longer sees the backups in the old folder.
+- Each transfer needs free disk space for one full copy of the backup, on top of
+  what Home Assistant itself needs.
+- Turn on encryption for the location in Home Assistant's backup settings if you
+  want the archives encrypted before they reach this app. Proton encrypts them
+  either way.
+
+**Turning it off.** Press **Turn off** on the card and remove the WebDAV integration.
+Nothing is deleted: the backups Home Assistant stored stay in the Proton folder, but
+this app doesn't list them or clean them up. Its own sync starts again and uploads the
+backups that are in Home Assistant, so some may be in Proton twice.
+
+**Restoring on a new Home Assistant.** Install this app, connect it to Proton, and
+set up the location again with the same `drive_folder`; your backups then appear
+under Settings → System → Backups. You can also download the `.tar` from
+[drive.proton.me](https://drive.proton.me) and upload it during onboarding.
+
+**Lost the password?** Press **New password** and enter the new one in the WebDAV
+integration; Home Assistant asks for it by itself the next time it uses the location.
+
 ## Configuration
 
 Set these on the app's **Configuration** tab, then **Save** and restart the app.
@@ -129,6 +178,9 @@ Click **Open Web UI** (the ingress panel, also available in the sidebar as
   (the same options as the Configuration tab; a new interval applies at once). The backup password is only shown as set or not; change it
   in the Configuration tab. The status, statistics, and settings cards sit
   **side by side** on wide screens.
+- **Backup location** — let Home Assistant manage the Proton copies itself, see
+  [Use Proton Drive as a backup location](#use-proton-drive-as-a-backup-location).
+  While it does, the statistics and the next three buttons are hidden.
 - **Create backup** — make a new full Home Assistant backup now and upload it.
 - **Sync now** — upload any existing Home Assistant backups not yet in Proton
   Drive. The button shows "Syncing…" and is disabled while a sync is already in
@@ -179,6 +231,12 @@ app asks for access to the Home Assistant API.)
   over the app's previous design.
 - The Web UI is reachable only through Home Assistant ingress — the app refuses
   requests from anything else on the internal add-on network.
+- The **backup location** is off until you set it up. It has no port on your
+  network: only Home Assistant and other apps on the same machine can reach it, and
+  every request needs its password. That password is random (192 bits), shown once,
+  and kept by the app only as a hash.
+- Files the app writes (session, archives in transfer) are readable by its own user
+  only.
 - The app runs under its own AppArmor profile (since 0.5.2): no mounts, no access
   to other processes, and only the few root capabilities it needs.
 
@@ -190,6 +248,13 @@ app asks for access to the Home Assistant API.)
   Anyone with file-level access to your host could read that session (it is
   left out of Home Assistant backups since 0.5.0). This is how HA app storage works generally; be aware
   of it.
+
+- **Home Assistant stores the backup location's password** in its own configuration,
+  in plain text, as it does for every integration. It is therefore also in Home
+  Assistant backups. It gives access to the backups in `drive_folder` through this
+  app, not to your Proton account. Press **New password** if it may have leaked.
+- Traffic between Home Assistant and the backup location is plain HTTP, inside the
+  machine.
 
 **Recommendations:** keep your HA host secure (disk encryption, restricted file
 access, encrypted off-site backups), and use **Disconnect** to revoke the

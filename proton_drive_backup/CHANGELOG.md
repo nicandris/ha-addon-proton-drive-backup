@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.6.0
+
+### Added
+
+- **Proton Drive as a backup location in Home Assistant.** Your Proton backups
+  can now appear under *Settings → System → Backups* next to your other
+  locations, and Home Assistant makes, keeps, restores and deletes them there
+  itself. It uses Home Assistant's own WebDAV integration, so there is nothing
+  extra to install: press **Set up** on the panel's new *Backup location* card
+  and follow
+  [the steps](https://github.com/nicandris/ha-addon-proton-drive-backup/blob/main/proton_drive_backup/DOCS.md#use-proton-drive-as-a-backup-location).
+  It is optional. Without it the add-on keeps syncing as before; with it, the
+  add-on's own sync and clean-up stop once Home Assistant has stored its first
+  backup.
+- The location has its own random password, shown once. The add-on keeps only a
+  hash of it, and the location can't be reached from your network, only from
+  inside Home Assistant.
+
+### Changed
+
+- **Every file the add-on writes is now readable by the add-on's own user
+  only**, from the moment it is created. That includes backup archives while
+  they are being transferred.
+
 ## 0.5.3.5
 
 ### Fixed
@@ -15,6 +39,8 @@
   already in Proton Drive.
 - **Backups with a very long name upload** (easy with non-Latin text); they failed
   on every sync.
+- **A broken copy no longer takes a keep slot** when a good copy of the same
+  backup is in Proton Drive under another name.
 
 ## 0.5.3.4
 
@@ -64,7 +90,8 @@
   happening and how far along it is — for example *"Uploading to Proton Drive —
   1.2 GB / 2.7 GB · 44%"*. Each backup shows two steps: copying it out of Home
   Assistant, then uploading it. The upload figure is an estimate, so the bar
-  stops at 99% until the step really finishes.
+  stops at 99% until the step really finishes. (The estimate turned out to be
+  far off; 0.5.3.1 removed it.)
 
 ## 0.5.2.2
 

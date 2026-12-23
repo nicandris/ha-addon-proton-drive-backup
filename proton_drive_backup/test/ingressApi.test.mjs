@@ -9,7 +9,9 @@
  */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { networkInterfaces } from 'node:os';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { networkInterfaces, tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 console.debug = () => {};
 console.log = () => {};
@@ -17,7 +19,8 @@ console.warn = () => {};
 console.error = () => {};
 
 process.env.PORT = '0';
-process.env.DATA_DIR = '/tmp';
+process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'pdb-ingress-'));
+process.env.WEBDAV_PORT = '0';
 process.env.PROTON_DRIVE_BIN = '/nonexistent-proton-drive'; // never resolves; must not hang a request
 process.env.SUPERVISOR_URL = 'http://127.0.0.1:1';          // refused; must not hang a request
 
@@ -32,7 +35,11 @@ before(async () => {
     base = `http://127.0.0.1:${server.address().port}`;
 });
 
-after(() => { server.closeAllConnections?.(); server.close(); });
+after(() => {
+    server.closeAllConnections?.();
+    server.close();
+    rmSync(process.env.DATA_DIR, { recursive: true, force: true });
+});
 
 const post = (path, body) => fetch(`${base}${path}`, {
     method: 'POST',
@@ -174,4 +181,25 @@ test('P22: an oversized request body is refused with 413', async () => {
     const r = await post('/api/settings', { driveFolder: 'x'.repeat(100 * 1024) });
     assert.equal(r.status, 413);
     assert.equal((await r.json()).ok, false);
+});
+
+test('backup location: password returned once, actions refused while HA is in charge, off again', async () => {
+    const orchestrator = await import('../src/orchestrator.mjs');
+    const location = async () => (await (await fetch(`${base}/api/status`)).json()).location;
+    assert.equal(await location(), null);
+
+    const r = await post('/api/location/create');
+    assert.equal(r.headers.get('cache-control'), 'no-store');
+    const { password } = await r.json();
+    assert.ok(password.length >= 32);
+    const status = await (await fetch(`${base}/api/status`)).text();
+    assert.ok(!status.includes(password) && !status.includes(orchestrator.hashPassword(password)));
+    assert.equal((await location()).active, false);
+
+    await orchestrator.activateLocation();
+    for (const action of ['create-backup', 'sync-now', 'prune-ha']) {
+        assert.equal((await post(`/api/${action}`)).status, 409, action);
+    }
+    assert.equal((await post('/api/location/remove')).status, 200);
+    assert.equal(await location(), null);
 });
