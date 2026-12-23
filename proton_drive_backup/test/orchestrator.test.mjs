@@ -194,8 +194,9 @@ test('H4: a size-mismatched remote copy is RE-UPLOADED and is NOT deletable loca
 test('isValidRemoteName accepts a bare .tar filename and rejects traversal payloads', () => {
     assert.equal(o.isValidRemoteName('Automatic backup 2026.7.3 (a1b2c3d4).tar'), true);
     assert.equal(o.isValidRemoteName('x.tar'), true);
+    assert.equal(o.isValidRemoteName('HA\\old (aabbccdd).tar'), true); // uploaded before 0.5.3.5
     for (const bad of [
-        '../x.tar', '../../etc/passwd', 'a/b.tar', 'a\\b.tar', '..', '.', '',
+        '../x.tar', '../../etc/passwd', 'a/b.tar', '..\\../x.tar', '..', '.', '',
         '/etc/shadow.tar', '/x.tar', './x.tar', 'x.txt', 'x.tar.gz', 'x',
         'sub/../x.tar', 'bad\u0000.tar', 'nl\n.tar', 'x'.repeat(300) + '.tar',
         null, undefined, 123, {}, ['x.tar'],
@@ -510,6 +511,12 @@ test('retentionEntries leaves out a copy that fails verification against its HA 
     assert.deepEqual(o.retentionEntries(remote, ha, {}).map((e) => e.name), [
         'Automatic backup 1 (s1).tar', 'Automatic backup 0 (gone).tar',
     ]);
+});
+
+test('retentionEntries counts a backup once when a broken copy sits next to its re-upload', () => {
+    const ha = [{ slug: 's1', name: 'HA\\x', date: '2026-07-01T00:00:00.000Z', size: 1 }];
+    const remote = [{ name: 'HA\\x (s1).tar', size: 1024 }, { name: 'HA_x (s1).tar', size: 1048576 }];
+    assert.deepEqual(o.retentionEntries(remote, ha, {}).map((e) => e.name), ['HA_x (s1).tar']);
 });
 
 test('selectProtonToPrune with all-undated entries prunes nothing', () => {

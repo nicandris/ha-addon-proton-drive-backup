@@ -11,7 +11,7 @@
  */
 import { test, mock, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, readdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -63,7 +63,8 @@ async function load({ ha = [], remote = [], fail = {}, trashBefore = {}, onUploa
         downloadPath: async (remote, folder) => {
             // Like a CLI that won't overwrite: writes the fresh copy only if
             // nothing is in the way.
-            const dest = join(folder, remote.split('/').pop());
+            // The real one also saves these characters as `_`.
+            const dest = join(folder, remote.split('/').pop().replace(/[<>:"|?*\\]/g, '_'));
             if (!existsSync(dest)) await writeFile(dest, 'fresh');
         },
         trash: async (p) => { calls.trashed.push(p.replace(FOLDER + '/', '')); },
@@ -314,6 +315,18 @@ test('restoreToHA takes the single-operation lock and reports activity', async (
     assert.equal(o.getStatus().activity, null, 'activity must be cleared afterwards');
 });
 
+test('restoreToHA and delete work for names the CLI changes on disk', async () => {
+    for (const name of ['Manual backup 2026-12-23T12:00:00.000Z (a1).tar', 'HA\\old (a2).tar']) {
+        const { o, calls, staging } = await load({ remote: [entry(name)] });
+        await o.restoreToHA(name);
+        assert.equal(calls.restoredContent, 'fresh', name);
+        assert.deepEqual((await readdir(staging)).filter((f) => /restore|\.tar$/.test(f)), [], 'nothing left behind');
+        await o.deleteProtonBackup(name);
+        assert.deepEqual(calls.trashed, [name]);
+        mock.reset();
+    }
+});
+
 test('restoreToHA rejects a traversing remote name before touching anything', async () => {
     const { o, calls } = await load({});
     await assert.rejects(() => o.restoreToHA('../../etc/passwd.tar'), /invalid backup name/i);
@@ -529,7 +542,8 @@ test('P15: needing a sign-in raises an HA notification', async () => {
 
 test('P23: restore never uploads a stale staging file of the same name', async () => {
     const { o, calls, staging } = await load({});
-    await writeFile(join(staging, 'Automatic backup 1 (a1).tar'), 'stale');
+    await mkdir(join(staging, 'restore'));
+    await writeFile(join(staging, 'restore', 'Automatic backup 1 (a1).tar'), 'stale');
     await o.restoreToHA('Automatic backup 1 (a1).tar');
     assert.equal(calls.restoredContent, 'fresh');
 });

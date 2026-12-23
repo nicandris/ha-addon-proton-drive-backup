@@ -8,9 +8,13 @@
   many backups in the folder, or with *permanently delete* on and a full Drive
   trash, the list of files was cut off half-way and every sync or clean-up
   failed with *"JSON parse failed"*.
-- **Backups with a backslash or a very long name now work.** A backslash made
-  *Restore* and *Delete* refuse the backup; a very long name (easy with non-Latin
-  text) made its upload fail on every sync.
+- **Restore works for names with `:` and similar characters**, which includes every
+  backup made with the panel's *Create backup*. The Proton CLI saves such a
+  file under a changed name and the add-on then did not find it.
+- **Backups with a backslash in the name can be restored and deleted**, also ones
+  already in Proton Drive.
+- **Backups with a very long name upload** (easy with non-Latin text); they failed
+  on every sync.
 
 ## 0.5.3.4
 
