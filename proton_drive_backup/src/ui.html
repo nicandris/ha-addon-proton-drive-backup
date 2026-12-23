@@ -251,10 +251,10 @@ async function refresh() {
     var locationHtml =
       '<h2 style="font-size:1.1rem;margin-top:0">Backup location</h2>' +
       '<p class="hint">' + (!loc
-        ? 'Optional: let Home Assistant store its backups in Proton Drive directly and manage them itself, under Settings → System → Backups.'
+        ? 'Optional: let Home Assistant store its backups in Proton Drive directly and manage them itself, under Settings → System → Backups. Press Set up and the steps appear here.'
         : loc.active
           ? 'Home Assistant stores, keeps and restores its backups in Proton Drive itself, under Settings → System → Backups. The list below shows only older copies made by this app and interrupted uploads; delete them when you no longer need them. The keep-counts and the name prefix in the settings do nothing now.'
-          : 'Waiting for the first automatic backup from Home Assistant. Add the WebDAV integration with these details, then turn it on as a location under Settings → System → Backups. Until one arrives, this app keeps syncing as before.') + '</p>' +
+          : 'Waiting for the first automatic backup from Home Assistant. Until one arrives, this app keeps syncing as before.') + '</p>' +
       (loc
         ? '<div class="row"><span>URL</span><span>' + esc(loc.url || 'http://<hostname of this app>:' + loc.port) + '</span></div>' +
           '<div class="row"><span>Username</span><span>' + esc(loc.username) + '</span></div>' +
@@ -262,6 +262,15 @@ async function refresh() {
             ? '<code>' + esc(newPassword) + '</code><br><em style="opacity:.7">Copy it now: it is not stored and won\'t be shown again.</em>'
             : '<em style="opacity:.7">not stored, so it can\'t be shown</em>') + '</span></div>'
         : '') +
+      (loc && !loc.active
+        ? '<ol class="hint" style="padding-left:1.2rem">' +
+          '<li>Copy the password above. Missed it? Press New password.</li>' +
+          '<li>Go to Settings → Devices &amp; services → Add integration → WebDAV.</li>' +
+          '<li>Enter the URL, username and password. Leave the backup path at <code>/</code> and the SSL setting as it is.</li>' +
+          '<li>Go to Settings → System → Backups, turn on the new location (' + esc(loc.username) + '@…) and set how many backups to keep there.</li>' +
+          '<li>Run an automatic backup, or wait for the next scheduled one.</li></ol>'
+        : '') +
+      (loc && loc.active ? '' : '<a href="https://github.com/nicandris/ha-addon-proton-drive-backup/blob/main/proton_drive_backup/DOCS.md#use-proton-drive-as-a-backup-location" target="_blank" rel="noopener" style="color:var(--primary-color)">Full guide</a>') +
       '<div style="margin-top:.6rem"><button class="' + (loc ? 'ghost' : 'primary') + '" onclick="setLocationMode(\'create\')">' + (loc ? 'New password' : 'Set up') + '</button>' +
       (loc ? ' <button class="ghost" onclick="setLocationMode(\'remove\')">Turn off</button>' : '') + '</div>';
     // Only when it changed: a poll would otherwise undo selecting the password.
