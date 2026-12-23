@@ -82,6 +82,7 @@
   .actions button { margin: .1rem .35rem .1rem 0; white-space: nowrap; }
   .pager { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .75rem; font-size: .9rem; color: var(--secondary-text-color); }
   .pager label { margin-right: auto; }
+  @media (max-width: 720px) { .pager label { flex: 1 0 100%; } #pageInfo { margin-right: auto; } }
   select, input.setting { font-size: .85rem; font-family: inherit; border: 1px solid var(--divider-color); border-radius: 4px; padding: .2rem .4rem; background: var(--card-background-color); color: var(--primary-text-color); cursor: pointer; }
   input.setting { cursor: text; }
   input.setting[type=text] { width: min(17rem, 45vw); box-sizing: border-box; }
