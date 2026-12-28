@@ -485,12 +485,14 @@ export function isAutomaticBackup(name, prefix) {
 }
 
 /**
- * Sanitise an HA backup name for use in a remote filename: replace `/`, `\` and any
- * control chars with `_`, collapse whitespace, and trim.
+ * Sanitise an HA backup name for use in a remote filename: replace `/`, `\`, any
+ * control chars and the glob characters `* ? [ ] { }` with `_`, collapse whitespace,
+ * and trim. The CLI expands globs in the LOCAL path it uploads, so an archive staged
+ * as `Backup [weekly] (slug).tar` matched no file and never uploaded.
  */
 export function sanitizeName(name) {
     return String(name ?? '')
-        .replace(/[/\\\x00-\x1f\x7f]/g, '_') // slashes + control chars
+        .replace(/[/\\*?[\]{}\x00-\x1f\x7f]/g, '_') // slashes, globs, control chars
         .replace(/\s+/g, ' ')
         .trim();
 }
@@ -928,14 +930,12 @@ const HA_ARCHIVE_RE = /_\d{4}-\d\d-\d\d_\d\d\.\d\d_\d{8}\.tar$/;
  * add-on stopped between the two uploads, so HA doesn't list them. Shown rather
  * than deleted, because HA's `webdav.upload_file` action can put one there on
  * purpose. Returns [{ name, size?, date?, incomplete? }] where `name` is the remote filename (the id used by
- * restore/delete) and `date` comes from the Proton entry. Returns [] if not
- * connected or the folder is empty.
+ * restore/delete) and `date` comes from the Proton entry. Throws when the folder
+ * can't be read: the panel used to show that as "No backups in Proton Drive".
  */
 export async function listProtonBackups() {
     const folder = await remoteFolder();
-    // Lenient list: this is display only, so an unreadable folder showing as
-    // empty is harmless (the sync path uses cli.listStrict instead).
-    const entries = await cli.list(folder);
+    const entries = await cli.listStrict(folder);
     const names = new Set(entries.map((e) => e.name));
     const incomplete = (name) => HA_ARCHIVE_RE.test(name) && !names.has(name.replace(/\.tar$/, '.metadata.json'));
     return entries
@@ -1352,7 +1352,8 @@ export async function createBackupNow() {
 
 /**
  * Restore a Proton backup (identified by its remote filename) into HA:
- * download it, upload it to the Supervisor, then start a full restore.
+ * download it, upload it to the Supervisor, then start a full restore. When HA
+ * still has the same backup, its own copy is restored and nothing is downloaded.
  *
  * Takes the same single-operation guard as a sync and publishes `activity`, so
  * the UI no longer says "Idle" through a multi-GB restore and a concurrent sync
@@ -1362,6 +1363,18 @@ export async function createBackupNow() {
 export async function restoreToHA(remoteName) {
     assertValidRemoteName(remoteName); // path traversal guard (also in the route)
     return exclusively(() => restore(remoteName));
+}
+
+/**
+ * The slug of HA's own copy of this Proton backup, or null. Same slug and same size:
+ * the test that also lets "Clean up local backups" trust the Proton copy.
+ */
+async function localCopyOf(folder, remoteName) {
+    const slug = slugFromRemoteName(remoteName);
+    const local = slug && (await supervisor.listBackups()).find((b) => b.slug === slug);
+    if (!local) return null;
+    const remote = (await cli.listStrict(folder)).find((e) => e.name === remoteName);
+    return sizesMatch(haBackupSizeBytes(local), remote?.size) ? slug : null;
 }
 
 async function restore(remoteName) {
@@ -1374,6 +1387,20 @@ async function restore(remoteName) {
         if (!connected) throw new Error('Not connected to Proton Drive — sign in from the Web UI.');
 
         const folder = await remoteFolder();
+        // Any trouble with the local copy falls through to the download: a damaged
+        // one may be the very reason for restoring from Proton.
+        try {
+            const slug = await localCopyOf(folder, remoteName);
+            if (slug) {
+                console.log(`[orchestrator] Restoring "${remoteName}" from Home Assistant's own copy (slug ${slug})`);
+                setActivity(`Restoring ${remoteName}: Home Assistant is restoring its own copy…`);
+                await supervisor.restoreBackup(slug, backupPassword);
+                return { slug };
+            }
+        } catch (err) {
+            console.warn(`[orchestrator] Local copy of "${remoteName}" not usable (${describeError(err)}), downloading it from Proton Drive`);
+        }
+
         // A folder of its own, emptied first: a leftover must not be what gets
         // restored, and the CLI saves `: < > " | ? * \` as `_`, so the local
         // filename is whatever turns up here, not remoteName.

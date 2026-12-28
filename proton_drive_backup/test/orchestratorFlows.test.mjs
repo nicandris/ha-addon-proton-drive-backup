@@ -20,7 +20,7 @@ const FOLDER = '/my-files/Home Assistant Backups';
 
 /** Fresh doubles + a fresh module registry for each test. */
 async function load({ ha = [], remote = [], fail = {}, trashBefore = {}, onUpload } = {}) {
-    const calls = { uploads: [], trashed: [], deleted: [], downloads: [], created: [], restored: [], purged: [], purgeKeep: [], notified: [], dismissed: 0, options: [] };
+    const calls = { uploads: [], trashed: [], deleted: [], downloads: [], created: [], restored: [], purged: [], purgeKeep: [], restoreCalls: [], notified: [], dismissed: 0, options: [] };
     const staging = await mkdtemp(join(tmpdir(), 'pdb-flow-'));
 
     const supervisor = {
@@ -41,7 +41,11 @@ async function load({ ha = [], remote = [], fail = {}, trashBefore = {}, onUploa
             return 'new-slug';
         },
         uploadBackup: async (p) => { calls.restored.push(p); calls.restoredContent = await readFile(p, 'utf8'); return 'restored-slug'; },
-        restoreBackup: async (slug) => ({ slug }),
+        restoreBackup: async (slug) => {
+            calls.restoreCalls.push(slug);
+            if (fail.restoreBackup?.[slug]) throw fail.restoreBackup[slug];
+            return { slug };
+        },
         setSelfOptions: async (changes) => { calls.options.push(changes); return {}; },
         notify: async (id, title, message) => { calls.notified.push(message); },
         dismissNotification: async () => { calls.dismissed++; },
@@ -325,6 +329,25 @@ test('restoreToHA and delete work for names the CLI changes on disk', async () =
         assert.deepEqual(calls.trashed, [name]);
         mock.reset();
     }
+});
+
+test('restoreToHA uses the copy HA still has, and downloads only when it must', async () => {
+    const name = 'Automatic backup 1 (a1).tar';
+    const date = '2026-07-01T00:00:00.000Z';
+    const run = async (opts) => {
+        const { o, calls } = await load({ remote: [entry(name)], ...opts });
+        await o.restoreToHA(name);
+        assert.equal(o.getStatus().lastError, null);
+        mock.reset();
+        return [calls.restoreCalls, calls.restored.length];
+    };
+    assert.deepEqual(await run({ ha: [backup('a1', 'Automatic backup 1', date)] }), [['a1'], 0], 'same slug and size');
+    assert.deepEqual(await run({ ha: [backup('b2', 'Automatic backup 1', date)] }), [['restored-slug'], 1], 'another backup');
+    assert.deepEqual(await run({ ha: [backup('a1', 'Automatic backup 1', date, 5)] }), [['restored-slug'], 1], 'sizes differ');
+    assert.deepEqual(await run({ fail: { listBackups: new Error('down') } }), [['restored-slug'], 1], 'HA list unavailable');
+    assert.deepEqual(await run({
+        ha: [backup('a1', 'Automatic backup 1', date)], fail: { restoreBackup: { a1: new Error('damaged') } },
+    }), [['a1', 'restored-slug'], 1], 'a damaged local copy falls back to the download');
 });
 
 test('restoreToHA rejects a traversing remote name before touching anything', async () => {

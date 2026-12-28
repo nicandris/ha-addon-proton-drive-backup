@@ -162,6 +162,8 @@ While a sync runs, `orchestrator` publishes a live `activity` string and
 (`isValidRemoteName` — path-traversal guard), take the **same operation lock as a
 sync**, remove any same-named leftover staging file, then download the archive from Proton into the staging dir (`tmpDir()`,
 outside `/data`), stream it to the Supervisor, and trigger a full restore —
+(when HA still has the same slug at the same size, its own copy is restored and the
+download is skipped; if that fails, it falls back to the download) —
 publishing `activity` at each step and clearing the lock in `finally`.
 `POST /api/restore` is **fire-and-forget**: it answers immediately (409 if the
 lock is taken) and the UI follows progress/errors via `/api/status`.
@@ -503,13 +505,16 @@ It also carries `stats` (mirror model: `haCount`/`haSizeBytes` = all HA backups;
 `protonCount`/`protonSizeBytes` = mirrored; plus per-bucket
 `haAutomaticCount`/`haAppCount` and `protonAutomaticCount`/`protonAppCount`).
 
-**`/api/status` is served from a 30 s TTL snapshot** (`getSnapshot` /
+**`/api/status` is served from a 5 min TTL snapshot** (`getSnapshotNonBlocking` /
 `buildSnapshot` / `invalidateSnapshot`): the expensive parts (`cli.isConnected()`,
 the Proton listing, the Supervisor stats) used to run on **every** poll of **every**
 open tab — two ~110 MB CLI spawns plus two Supervisor calls every 5 s, competing with
 running uploads and risking Proton rate-limiting. In-flight polls are deduped, the
 live `syncing`/`activity`/`progress`/`lastError` still come straight from memory,
-and every action invalidates the cache. It also carries `logLevels` (the four
+and every action invalidates the cache: the old snapshot stays on screen (`refreshing`
+makes the page poll again in 1.2 s) and a generation counter discards a read that began
+before the action. It is not re-read during a sync or restore. The strict listing runs
+first; `isConnected()` only when that fails. It also carries `logLevels` (the four
 internal levels) for the dropdown.
 
 **XSS: escape everything (0.4.1).** The page builds markup with `innerHTML`, and

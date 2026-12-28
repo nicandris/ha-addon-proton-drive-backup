@@ -55,6 +55,8 @@ test('sanitizeName replaces slashes/control chars, collapses whitespace, trims',
     assert.equal(o.sanitizeName('  a/b   c '), 'a_b c');
     assert.equal(o.sanitizeName('line\nbreak\ttab'), 'line_break_tab');
     assert.equal(o.sanitizeName(undefined), '');
+    // The CLI globs the local path it uploads: "[weekly]" matched no file.
+    assert.equal(o.sanitizeName('Backup [weekly] {a,b} *?'), 'Backup _weekly_ _a,b_ __');
     // A slash in the name must never leak into the remote filename.
     assert.ok(!o.remoteNameFor({ name: 'a/b', slug: 's1' }).includes('a/b'));
 });

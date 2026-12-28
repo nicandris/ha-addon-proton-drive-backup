@@ -30,6 +30,8 @@ const state = {
     loginError: null, // last sign-in failure text
 };
 
+let loginAbort = null; // ends the running sign-in
+
 /** Every body this API takes is a few hundred bytes of JSON. */
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -91,32 +93,45 @@ function scheduleSummary() {
 // Each /api/status poll used to spawn the ~110 MB `proton-drive` binary TWICE
 // (isConnected + list) and hit the Supervisor twice — every 5 s, per open browser
 // tab. Those results barely change, and the churn competed with running uploads
-// and risked Proton rate-limiting. They're now cached behind a short TTL, while
+// and risked Proton rate-limiting. They're now cached behind a TTL, while
 // the live bits (syncing/activity/progress/lastError) always come from memory so
-// the progress indicator stays responsive. Any action invalidates the cache.
-const SNAPSHOT_TTL_MS = 30000;
+// the progress indicator stays responsive. Any action invalidates the cache, so the
+// TTL only bounds how late a change made outside this add-on shows up.
+const SNAPSHOT_TTL_MS = 5 * 60 * 1000;
+const SNAPSHOT_RETRY_MS = 30 * 1000; // after a failed listing
 let snapshot = null; // { at, connected, backups, backupsError, stats }
 let snapshotInFlight = null; // dedupes concurrent polls (e.g. two tabs at once)
+let snapshotGeneration = 0; // bumped by an action: a read begun before it is outdated
 
-/** Drop the cache so the next poll re-reads live state (call after any action). */
-function invalidateSnapshot() {
-    snapshot = null;
+/**
+ * Re-read live state on the next poll (call after any action). The old snapshot
+ * stays on screen until then; `drop` forgets it, for when it belongs to another
+ * account or folder.
+ */
+function invalidateSnapshot({ drop = false } = {}) {
+    snapshotGeneration++;
+    snapshotInFlight = null;
+    if (drop) snapshot = null;
+    else if (snapshot) snapshot.at = 0;
 }
 
 async function buildSnapshot() {
-    const connected = await cli.isConnected();
-
+    let connected = true;
     let backups = [];
     let backupsError = null;
-    if (connected) {
-        try {
-            backups = await orchestrator.listProtonBackups();
-        } catch (err) {
+    try {
+        // A listing that works proves the session too; ask only when it fails.
+        backups = await orchestrator.listProtonBackups();
+    } catch (err) {
+        connected = await cli.isConnected();
+        if (connected) {
             backupsError = err.message;
+            backups = snapshot?.backups || []; // the last known list, with the error above it
         }
     }
     const stats = await buildStats(backups.filter((b) => !b.incomplete));
-    return { at: Date.now(), connected, backups, backupsError, stats };
+    const at = Date.now() - (backupsError ? SNAPSHOT_TTL_MS - SNAPSHOT_RETRY_MS : 0);
+    return { at, connected, backups, backupsError, stats };
 }
 
 function snapshotIsFresh() {
@@ -126,11 +141,13 @@ function snapshotIsFresh() {
 /** Kick off (or join) a snapshot refresh. Never rejects. */
 function refreshSnapshot() {
     if (snapshotInFlight) return snapshotInFlight;
-    snapshotInFlight = buildSnapshot()
-        .then((s) => { snapshot = s; return s; })
-        .catch((err) => { console.debug(`[ingress] snapshot refresh: ${err.message}`); return null; })
-        .finally(() => { snapshotInFlight = null; });
-    return snapshotInFlight;
+    const generation = snapshotGeneration;
+    const refresh = buildSnapshot()
+        .then((s) => { if (generation === snapshotGeneration) snapshot = s; })
+        .catch((err) => { console.debug(`[ingress] snapshot refresh: ${err.message}`); })
+        .finally(() => { if (snapshotInFlight === refresh) snapshotInFlight = null; });
+    snapshotInFlight = refresh;
+    return refresh;
 }
 
 /**
@@ -142,7 +159,9 @@ function refreshSnapshot() {
  * "Loading…". Now the page renders at once and the slow parts fill themselves in.
  */
 function getSnapshotNonBlocking() {
-    if (!snapshotIsFresh()) refreshSnapshot();
+    // Not during a sync or restore: the listing would compete with the transfer, and
+    // its end invalidates the snapshot anyway.
+    if (!snapshotIsFresh() && !(snapshot && orchestrator.getStatus().syncing)) refreshSnapshot();
     return snapshot; // may be stale, or null on the very first request
 }
 
@@ -184,6 +203,7 @@ async function buildStatus() {
     return {
         status: statusLabel,
         pending,
+        refreshing: !!snapshotInFlight, // newer data is on its way: poll again soon
         connected: !!connected,
         // Don't claim a login is needed before we've actually looked.
         needsLogin: !pending && !connected,
@@ -197,6 +217,7 @@ async function buildStatus() {
         location: await locationInfo(),
         lastSync: status.lastSync,
         lastError: status.lastError || backupsError,
+        backupsError,
         nextSyncEpoch: status.nextSyncEpoch,
         syncing: status.syncing,
         activity: status.activity,
@@ -357,8 +378,10 @@ async function handle(req, res) {
         state.loginInProgress = true;
         state.loginUrl = null;
         state.loginError = null;
-        cli.login({ onUrl: (u) => { state.loginUrl = u; } })
+        const abort = loginAbort = new AbortController();
+        cli.login({ onUrl: (u) => { state.loginUrl = u; }, signal: abort.signal })
             .then((result) => {
+                if (abort.signal.aborted) return; // by Disconnect, which reset the state
                 state.loginInProgress = false;
                 state.loginUrl = null;
                 if (result.ok) {
@@ -366,10 +389,10 @@ async function handle(req, res) {
                     // A fresh login rewrites the session files with the CLI's
                     // default 0644 — narrow them again.
                     cli.secureSessionStore().catch(() => {});
-                    invalidateSnapshot();
+                    invalidateSnapshot({ drop: true });
                     orchestrator.runSync()
                         .catch((err) => console.error(`[ingress] post-login sync: ${err.message}`))
-                        .finally(invalidateSnapshot);
+                        .finally(() => invalidateSnapshot());
                 } else {
                     state.loginError = result.error;
                     console.error(`[ingress] Sign-in failed: ${result.error}`);
@@ -386,16 +409,20 @@ async function handle(req, res) {
     }
 
     if (method === 'POST' && path === '/api/disconnect') {
-        try {
-            await cli.logout();
-        } catch (err) {
-            console.error(`[ingress] logout: ${err.message}`);
-        }
-        invalidateSnapshot();
+        // A sign-in still waiting for the browser would connect again afterwards.
+        loginAbort?.abort();
         state.loginUrl = null;
         state.loginInProgress = false;
         state.loginError = null;
-        sendJson(res, 200, { ok: true });
+        try {
+            await cli.logout();
+            sendJson(res, 200, { ok: true });
+        } catch (err) {
+            console.error(`[ingress] logout: ${err.message}`);
+            sendJson(res, 500, { ok: false, error: `Sign-out failed: ${err.message}` });
+        } finally {
+            invalidateSnapshot({ drop: true });
+        }
         return;
     }
 
@@ -406,7 +433,7 @@ async function handle(req, res) {
         invalidateSnapshot();
         orchestrator.createBackupNow()
             .catch((err) => console.error(`[ingress] create-backup: ${err.message}`))
-            .finally(invalidateSnapshot);
+            .finally(() => invalidateSnapshot());
         sendJson(res, 200, { started: true });
         return;
     }
@@ -414,8 +441,9 @@ async function handle(req, res) {
     if (method === 'POST' && path === '/api/settings') {
         const body = await readBody(req);
         try {
+            const { driveFolder } = orchestrator.getConfig();
             const settings = await orchestrator.applySettings(body);
-            invalidateSnapshot();
+            invalidateSnapshot({ drop: orchestrator.getConfig().driveFolder !== driveFolder });
             sendJson(res, 200, { ok: true, settings });
         } catch (err) {
             sendJson(res, 400, { ok: false, error: err.message });
@@ -428,7 +456,7 @@ async function handle(req, res) {
         // These live here, not in the orchestrator — without clearing them the
         // error reappeared on the next poll and the button looked broken.
         state.loginError = null;
-        invalidateSnapshot();
+        if (snapshot) snapshot.backupsError = null;
         sendJson(res, 200, { ok: true });
         return;
     }
@@ -461,7 +489,7 @@ async function handle(req, res) {
         invalidateSnapshot();
         orchestrator.runSync()
             .catch((err) => console.error(`[ingress] sync-now: ${err.message}`))
-            .finally(invalidateSnapshot);
+            .finally(() => invalidateSnapshot());
         sendJson(res, 200, { ok: true });
         return;
     }
@@ -495,7 +523,7 @@ async function handle(req, res) {
         invalidateSnapshot();
         orchestrator.restoreToHA(body.name)
             .catch((err) => console.error(`[ingress] restore: ${err.message}`))
-            .finally(invalidateSnapshot);
+            .finally(() => invalidateSnapshot());
         sendJson(res, 200, { ok: true, started: true });
         return;
     }
@@ -508,6 +536,7 @@ async function handle(req, res) {
         }
         try {
             await orchestrator.deleteProtonBackup(body.name);
+            if (snapshot) snapshot.backups = snapshot.backups.filter((b) => b.name !== body.name);
             invalidateSnapshot();
             sendJson(res, 200, { ok: true });
         } catch (err) {

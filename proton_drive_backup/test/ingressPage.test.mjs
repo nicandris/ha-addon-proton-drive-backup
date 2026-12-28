@@ -93,7 +93,7 @@ test('the page shows progress while the first status is still unknown', () => {
     // And it must not flash the Connect card at an already-connected user.
     assert.match(scripts[0], /!s\.connected && !s\.pending/);
     // Poll fast while pending so the fill-in feels immediate.
-    assert.match(scripts[0], /s\.pending \? 1200/);
+    assert.match(scripts[0], /s\.pending \|\| s\.refreshing\) \? 1200/);
 });
 
 /**
