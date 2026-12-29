@@ -63,10 +63,8 @@ jobs:
           echo "released=true" >> "$GITHUB_OUTPUT"
           echo "Released v$version."
 
-  # Prebuilt images, so installs don't depend on every user's machine being able
-  # to fetch the pinned Proton CLI URL. config.yaml does NOT point at them yet
-  # (see the commented `image:` there): switch it on once a release has published
-  # both arches and the GHCR packages are public.
+  # The images config.yaml's `image:` points at: without them nobody can install or
+  # update this version. If this job fails, re-run it.
   publish:
     needs: release
     if: needs.release.outputs.released == 'true'
@@ -109,8 +107,8 @@ jobs:
           docker buildx build \
             --platform "$PLATFORM" \
             --build-arg BUILD_ARCH="$ARCH" \
-            --label "io.hassio.version=$VERSION" \
-            --label "io.hassio.arch=$ARCH" \
+            --label "io.hass.version=$VERSION" \
+            --label "io.hass.arch=$ARCH" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --tag "$image:$VERSION" \
             --tag "$image:latest" \

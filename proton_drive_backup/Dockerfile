@@ -41,6 +41,6 @@ COPY src ./src
 COPY run.sh /run.sh
 RUN chmod a+x /run.sh
 LABEL \
-  io.hassio.name="Proton Drive Backup" \
-  io.hassio.type="addon"
+  io.hass.name="Proton Drive Backup" \
+  io.hass.type="app"
 CMD [ "/run.sh" ]
