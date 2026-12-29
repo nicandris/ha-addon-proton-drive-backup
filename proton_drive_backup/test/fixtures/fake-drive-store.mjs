@@ -2,7 +2,8 @@
 /**
  * A fake `proton-drive` that really stores files, in $FAKE_STORE/{my-files,trash}
  * (fake-proton-drive.mjs only plays back canned answers). FAKE_DELAY_MS slows
- * every call; a file $FAKE_STORE/fail-<command> makes that command fail.
+ * every call; a file $FAKE_STORE/fail-<command> makes that command fail, and
+ * $FAKE_STORE/hang-login keeps a sign-in waiting for its browser.
  */
 import fs from 'node:fs';
 import { basename, join } from 'node:path';
@@ -17,8 +18,9 @@ const fail = (msg) => { process.stderr.write(`${msg}\n`); process.exit(1); };
 for (const d of ['my-files', 'trash']) fs.mkdirSync(join(root, d), { recursive: true });
 fs.appendFileSync(join(root, 'calls.log'), `${cmd} ${args.map((a) => basename(a)).join(' ')}\n`);
 await new Promise((r) => setTimeout(r, Number(process.env.FAKE_DELAY_MS || 0)));
-if (group !== 'filesystem') process.exit(0);
 if (fs.existsSync(join(root, `fail-${cmd}`))) fail(`${cmd} failed`);
+if (cmd === 'login' && fs.existsSync(join(root, 'hang-login'))) await new Promise((r) => setTimeout(r, 60000));
+if (group !== 'filesystem') process.exit(0);
 
 if (cmd === 'info') {
     if (!fs.existsSync(local(args[0]))) fail('not found');

@@ -240,14 +240,15 @@ export async function isConnected() {
  * sign-in URL then blocks until the user completes sign-in in a browser on any
  * device; the CLI persists the session on success.
  *
- * @param {{onUrl:(url:string)=>void, timeoutMs?:number}} opts - onUrl is called
- *   once with the sign-in URL as soon as it is seen on stdout.
+ * @param {{onUrl:(url:string)=>void, timeoutMs?:number, signal?:AbortSignal}} opts -
+ *   onUrl is called once with the sign-in URL as soon as it is seen on stdout;
+ *   aborting `signal` ends the sign-in.
  * @returns {Promise<{ok:true}|{ok:false, error:string}>}
  */
-export function login({ onUrl, timeoutMs = 300000 } = {}) {
+export function login({ onUrl, timeoutMs = 300000, signal } = {}) {
     return new Promise((resolve) => {
         console.debug('[protonCli] login: spawning auth login');
-        const child = spawn(BIN, ['auth', 'login'], { env: childEnv() });
+        const child = spawn(BIN, ['auth', 'login'], { env: childEnv(), signal, killSignal: 'SIGKILL' });
 
         let stdout = '';
         let stderr = '';
@@ -301,12 +302,10 @@ export function login({ onUrl, timeoutMs = 300000 } = {}) {
     });
 }
 
-/**
- * Sign out and drop the persisted session.
- * @returns {Promise<{code:number, stdout:string, stderr:string}>}
- */
-export function logout() {
-    return run(['auth', 'logout']);
+/** Sign out and drop the persisted session. Throws when the CLI reports a failure. */
+export async function logout() {
+    const res = await run(['auth', 'logout']);
+    if (res.code !== 0) throw new Error(errText(res, `auth logout exited ${res.code}`));
 }
 
 /**
@@ -373,7 +372,7 @@ function sizeOf(entry) {
  *
  * Two failure modes, chosen by the caller (0.4.1):
  *  - LENIENT (default) — a nonzero exit or unparseable output resolves to `[]`.
- *    Only safe for display (`listProtonBackups`), where "nothing to show" is a
+ *    Only safe for display (no caller left since 0.6.1), where "nothing to show" is a
  *    harmless outcome.
  *  - STRICT (`{strict:true}` / `listStrict`) — THROWS instead. The sync path
  *    must use this: a false-empty listing looks like "nothing is mirrored", which

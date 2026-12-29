@@ -390,7 +390,7 @@ async function refresh() {
       document.getElementById('pager').style.display = 'none';
       document.getElementById('backupRows').innerHTML = s.pending
         ? '<tr><td colspan="4"><span class="spinner"></span> Loading…</td></tr>'
-        : '<tr><td colspan="4">No backups in Proton Drive</td></tr>';
+        : '<tr><td colspan="4">' + (s.backupsError ? 'Could not read the backups in Proton Drive' : 'No backups in Proton Drive') + '</td></tr>';
       scheduleNextPoll(s);
       return;
     }
@@ -458,7 +458,7 @@ function renderRows() {
     tbody.querySelectorAll('.restore').forEach(function(btn){ btn.onclick = function(){ act('api/restore', decodeURIComponent(btn.dataset.name),
       'Restore this backup to Home Assistant?\n\nThe download + restore runs in the background and can take a long time; progress and any error appear in the status card above.',
       'Restore started. Watch the status card above for progress; Home Assistant will restart when it finishes.'); }; });
-    tbody.querySelectorAll('.delete').forEach(function(btn){ btn.onclick = function(){ act('api/delete', decodeURIComponent(btn.dataset.name), 'Delete this backup from Proton Drive?'); }; });
+    tbody.querySelectorAll('.delete').forEach(function(btn){ btn.onclick = function(){ act('api/delete', decodeURIComponent(btn.dataset.name), 'Delete this backup from Proton Drive?', null, btn); }; });
 }
 document.querySelectorAll('th[data-sort]').forEach(function(th){
   th.onclick = function(){
@@ -473,13 +473,14 @@ document.querySelectorAll('th[data-sort]').forEach(function(th){
 var pollTimer = null;
 function scheduleNextPoll(s) {
   var busy = !!(s && (s.syncing || s.loginInProgress || s.loginUrl));
-  var delay = document.hidden ? 60000 : (s && s.pending ? 1200 : (busy ? 2000 : 20000));
+  var delay = document.hidden ? 60000 : (s && (s.pending || s.refreshing) ? 1200 : (busy ? 2000 : 20000));
   clearTimeout(pollTimer);
   pollTimer = setTimeout(refresh, delay);
 }
 document.addEventListener('visibilitychange', function(){ if (!document.hidden) refresh(); });
-async function act(path, name, confirmMsg, startedMsg) {
+async function act(path, name, confirmMsg, startedMsg, btn) {
   if (confirmMsg && !confirm(confirmMsg)) return;
+  if (btn) { btn.disabled = true; btn.textContent = 'Deleting…'; }
   try {
     var r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name }) });
     var j = await r.json();
@@ -529,7 +530,8 @@ document.getElementById('connectBtn').onclick = async function(){
 document.getElementById('disconnectBtn').onclick = async function(){
   if (!confirm('Disconnect from Proton Drive?')) return;
   try {
-    await fetch('api/disconnect', { method: 'POST' });
+    var j = await (await fetch('api/disconnect', { method: 'POST' })).json();
+    if (!j.ok) alert('Error: ' + (j.error || 'unknown'));
   } catch (e) { alert('Error: ' + e); }
   refresh();
 };

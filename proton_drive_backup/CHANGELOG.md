@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.6.1
+
+### Changed
+
+- **The panel stays filled in while it refreshes.** Every button press used to blank
+  the backup list and statistics until Proton answered. A deleted backup is gone from
+  the list at once.
+- An open panel asks Proton for the list every 5 minutes instead of every 40 seconds,
+  and not at all during an upload or restore. Changes you make in the panel still
+  show right away.
+- **Restore uses Home Assistant's own copy when it still has the same backup**, instead
+  of downloading it from Proton first. If that copy can't be restored, the one in
+  Proton is downloaded as before.
+
+### Fixed
+
+- **A backup with `[ ]` or `{ }` in its name uploads.** It failed on every sync. These
+  characters, `*` and `?` become `_` in the Proton file name.
+- A deleted backup no longer comes back in the list for up to 30 seconds.
+- When the Proton folder can't be read, the panel says so instead of showing *No
+  backups in Proton Drive*.
+- **Disconnect** reports a failed sign-out instead of pretending it worked, and also
+  ends a sign-in that is still waiting for your browser.
+
 ## 0.6.0.2
 
 ### Added
