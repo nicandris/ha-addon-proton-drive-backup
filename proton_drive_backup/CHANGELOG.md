@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.2
+
+### Changed
+
+- **Updates download a ready-made image** instead of building it on your Home
+  Assistant machine. If an update fails right after a release, wait a few minutes
+  and try again: the image is still being published.
+
 ## 0.6.1
 
 ### Changed

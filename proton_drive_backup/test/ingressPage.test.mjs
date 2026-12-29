@@ -136,6 +136,19 @@ test('the Proton session is excluded from Home Assistant backups (as the Supervi
     assert.equal(excluded('/data/addons/data/a1b2c3d4_proton_drive_backup/options.json'), false);
 });
 
+test('config.yaml points at the image the release workflow publishes', async (t) => {
+    const { readFile } = await import('node:fs/promises');
+    const cfg = await readFile(new URL('../config.yaml', import.meta.url), 'utf8');
+    let workflow;
+    try {
+        workflow = await readFile(new URL('../../.github/workflows/release.yml', import.meta.url), 'utf8');
+    } catch { t.skip('not a full checkout'); return; }
+    const [, name] = cfg.match(/^image: ghcr\.io\/nicandris\/\{arch\}-(\S+)$/m);
+    assert.ok(workflow.includes('image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${ARCH}-' + name + '"'));
+    // The Supervisor reads the version from this label.
+    assert.ok(workflow.includes('--label "io.hass.version=$VERSION"'));
+});
+
 test('translations/en.yaml names every option in the schema (and nothing else)', async () => {
     const { readFile } = await import('node:fs/promises');
     const cfg = await readFile(new URL('../config.yaml', import.meta.url), 'utf8');

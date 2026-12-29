@@ -669,7 +669,12 @@ version LABEL. To release: edit `config.yaml`'s `version:`, add a `CHANGELOG.md`
 entry (CI's `changelog` job fails a PR without one), merge. Once **CI is green**
 on that main commit, `release.yml` (a `workflow_run` of CI) tags `v<version>`,
 creates the release and pushes `ghcr.io/<owner>/{amd64,aarch64}-proton-drive-backup:<version>`.
-`config.yaml`'s `image:` stays commented until those images exist and are public.
+Since 0.6.2 `config.yaml`'s `image:` points at them, so the Supervisor pulls instead
+of building: a failed publish job blocks every install and update until it is re-run,
+and for a minute or two after a merge the new version has no image yet. The images
+must stay public and carry `io.hass.version`: the Supervisor compares that label when
+it restores the add-on, and without ours it reads the base image's.
+To test a local copy of the add-on, comment `image:` out so it is built.
 
 ⚠️ **HA only offers an update when the version increases.** Going *backwards*
 means HA won't show an update — the user must uninstall/reinstall or use
